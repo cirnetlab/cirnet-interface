@@ -56,7 +56,10 @@ npm.cmd --prefix $tools ci --ignore-scripts --no-audit --no-fund
 $sdk = Join-Path $session 'sdk'
 node (Join-Path $contracts 'scripts/check_public_sdk.mjs') --native-bundle $bundle --native-bundle-sha256 (Get-Sha256 $receiptPath) --native-crate $crate --remote-openapi $openapi --node-tools $tools --output $sdk
 
-$allocatorPackage = Join-Path $contracts 'tools/artifact-paths'
+$allocatorPackage = Join-Path $contracts 'packages/artifact-paths'
+if (!(Test-Path -LiteralPath (Join-Path $allocatorPackage 'package.json') -PathType Leaf)) {
+    $allocatorPackage = Join-Path $contracts 'tools/artifact-paths'
+}
 npm.cmd pack $allocatorPackage --ignore-scripts --pack-destination $sdk
 $dev = Join-Path $sdk ("cirnet-artifact-paths-$($receipt.version).tgz")
 $public = Join-Path $sdk ("cirnet-contracts-$($receipt.version).tgz")

@@ -4,6 +4,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- Build Windows CI inputs from the frozen Foundation Contracts revision and its relocated artifact allocator package.
+
 ### Added
 
 - Add the seven-tab engineering Ribbon, Activity Bar, independently pinnable docks and a read-only Schematic view of authored circuit connections.

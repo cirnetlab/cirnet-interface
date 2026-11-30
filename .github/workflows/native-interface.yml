@@ -57,7 +57,7 @@ jobs:
         if: github.event_name == 'push'
         with:
           repository: cirnetlab/cirnet-contracts
-          ref: e3f933957db8ec076ab2b313c2a3072d39d6333d
+          ref: f4c51a718cf5b1185a38f20cbd55c9769f0cf110
           path: source/cirnet-contracts
           token: ${{ secrets.CIRNET_DEPENDENCIES_READ_TOKEN || secrets.CIRNET_READ_TOKEN }}
           persist-credentials: false
