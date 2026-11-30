@@ -150,7 +150,8 @@ async function run() {
   <dialog ref="dialog" class="overlay-modal overlay-surface overlay-controls virtual-digital"
     aria-labelledby="virtual-digital-heading" @cancel.prevent="close()">
     <h2 id="virtual-digital-heading">Virtual Digital</h2>
-    <NativeProjectPanel v-if="nativeProjectOpen" ref="nativeProject" @projected="useProjection" />
+    <NativeProjectPanel v-if="nativeProjectOpen" ref="nativeProject" :locked="busy"
+      @projected="useProjection" @design-changed="projection = undefined" />
     <label>
       Remote project
       <select v-model="projectId" :disabled="busy">

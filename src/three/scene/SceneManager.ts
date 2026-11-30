@@ -72,6 +72,8 @@ export function createSceneManager({ renderer, canvas, onBeforeRender, onRender,
   light.shadow.normalBias = 0.002
   const fillLight = new DirectionalLight('#a8c7e8', 0.75); fillLight.position.set(6, 8, -6)
   const content = new Group(), models = new Map<string, Group>(), modules = new Map<string, CircuitModule>()
+  const assemblyMarkers = new Group()
+  content.add(assemblyMarkers)
   const mountPreview = new Group(); mountPreview.userData.ignorePick = true; scene.add(mountPreview)
   const r = .045
   const mountMarkerGeometry = new BufferGeometry().setFromPoints([new Vector3(-r, 0, -r), new Vector3(r, 0, -r), new Vector3(r, 0, r), new Vector3(-r, 0, r)])
@@ -434,6 +436,28 @@ export function createSceneManager({ renderer, canvas, onBeforeRender, onRender,
     scene, camera, grid, models, wires,
     requestRender: schedule,
     endpointPosition,
+    showAssemblyPlacements(placements: readonly { id: string; position: [number, number, number] }[], selected: string) {
+      for (const marker of [...assemblyMarkers.children]) {
+        marker.removeFromParent()
+        disposeObject(marker)
+      }
+      for (const placement of placements) {
+        const geometry = new SphereGeometry(.12, 12, 8)
+        const material = new MeshBasicMaterial({ color: placement.id === selected ? '#f1cd77' : '#71afe7' })
+        const marker = new Mesh(geometry, material)
+        marker.position.set(...placement.position).multiplyScalar(MM_TO_WORLD)
+        marker.userData.assemblyId = placement.id
+        assemblyMarkers.add(marker)
+      }
+      framingDirty = true
+      schedule()
+    },
+    pickAssemblyPlacement(x: number, y: number): string | undefined {
+      if (!validPointer(x, y)) return
+      ray(x, y)
+      scene.updateMatrixWorld(true)
+      return raycaster.intersectObjects(assemblyMarkers.children, false)[0]?.object.userData.assemblyId
+    },
     setFlexibleEditing(value:boolean){flexibleEditing=value;updateFlexibleHandles();schedule()},
     flexibleHandlePosition(handle:FlexibleHandle['handle']){updateFlexibleHandles();return flexibleHandles.visible?flexibleHandles.children.find(item=>item.userData.flexibleHandle===handle)?.position.clone()??null:null},
     pickFlexibleHandle(x:number,y:number):FlexibleHandle|null {

@@ -12,6 +12,7 @@ const nativeToken = process.env.CIRNET_E2E_NATIVE_PROJECT_TOKEN
 test('runs a native AND projection and displays persisted digital evidence', async ({ page }) => {
   test.skip(!source && !nativeToken, 'Requires the approved Virtual Digital candidate and its native fixture')
   test.setTimeout(90000)
+  page.setDefaultTimeout(15000)
   await page.goto('/')
   await page.getByRole('button', { name: 'Open account', exact: true }).click()
   await page.getByLabel('Username', { exact: true }).fill('e2e_admin')
@@ -29,6 +30,7 @@ test('runs a native AND projection and displays persisted digital evidence', asy
   const runToolbar = await selectRun(page)
   await runToolbar.getByRole('button', { name: 'Virtual Digital', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: 'Virtual Digital', exact: true })
+  let nativeSchematicSha256: string | undefined
   if (nativeToken) {
     const fixture = join(import.meta.dirname, 'fixtures', 'native-and')
     const [library, schematic] = await Promise.all([
@@ -41,6 +43,14 @@ test('runs a native AND projection and displays persisted digital evidence', asy
     await dialog.getByLabel('Native project name').fill('Native engineering AND')
     await dialog.getByRole('button', { name: 'Create native project' }).click()
     await dialog.getByText('Register native resources', { exact: true }).click()
+    const free = { id: 'free', transform: { translation_mm: [0.125, 2, 3], rotation_xyzw: [0, 0, 0, 1], scale: [1, 1, 1] } }
+    const frame = { ...free, id: 'frame', transform: { ...free.transform, translation_mm: [40, 0, 0] } }
+    const child = { ...free, id: 'child', parent: frame.id }
+    const assembly = {
+      format: 'cirnet.document', format_version: '1.0', id: 'assembly', kind: 'assembly',
+      schema_version: 'cirnet-assembly-1.1', extensions: {},
+      payload: { assembly: { name: 'Assembly fixture', instances: [free, frame, child] } },
+    }
     await dialog.getByLabel('Document entries and contents (JSON)').fill(JSON.stringify([
       {
         entry: { id: 'lab-library', kind: 'library', schema_version: 'cirnet-library-1.1', path: 'lab-library.cirlib', links: [] },
@@ -50,6 +60,10 @@ test('runs a native AND projection and displays persisted digital evidence', asy
         entry: { id: 'schematic', kind: 'schematic', schema_version: 'cirnet-schematic-1.1', path: 'schematic.cirsch',
           links: [{ relationship: 'library', target: 'lab-library' }] },
         contents: schematic,
+      },
+      {
+        entry: { id: 'assembly', kind: 'assembly', schema_version: 'cirnet-assembly-1.1', path: 'assembly.cir3d', links: [] },
+        contents: JSON.stringify(assembly),
       },
     ]))
     await dialog.getByRole('button', { name: 'Register documents' }).click()
@@ -68,16 +82,61 @@ test('runs a native AND projection and displays persisted digital evidence', asy
     await dialog.getByRole('button', { name: 'Save native document' }).click()
     await expect(dialog.getByRole('status')).toHaveText('Native document saved.')
     const stale = await (await openedDocument).json()
+    const graphical = dialog.getByRole('region', { name: 'Native schematic' })
+    await graphical.getByRole('button', { name: 'G (placement)', exact: true }).click()
+    await graphical.getByRole('button', { name: 'Move down' }).click()
+    await expect(dialog.getByRole('status')).toHaveText('Native graphical edit saved.')
+    const movedBytes = await editor.inputValue()
+    const moved = JSON.parse(movedBytes)
+    expect(moved.payload.schematic.instances.find((part: { id: string }) => part.id === 'G').units[0].position_nm)
+      .toEqual([2000, 1000])
+    const gatePins = (value: typeof moved) => value.payload.schematic.points.filter((point: { pin?: { instance: string } }) => point.pin?.instance === 'G')
+    expect(gatePins(moved).map((point: { position_nm: number[] }) => point.position_nm))
+      .toEqual(gatePins(edited).map((point: { position_nm: number[] }) => [point.position_nm[0], point.position_nm[1] + 1000]))
+    expect(moved.payload.schematic.nets).toEqual(edited.payload.schematic.nets)
+    await dialog.getByRole('button', { name: 'Undo native edit' }).click()
+    await expect(editor).toHaveValue(bytes)
+    await dialog.getByRole('button', { name: 'Redo native edit' }).click()
+    await expect(editor).toHaveValue(movedBytes)
+    await graphical.getByLabel('Start point').selectOption('G-left')
+    await graphical.getByLabel('End point').selectOption('G-right')
+    await graphical.getByRole('button', { name: 'Connect points' }).click()
+    await expect(dialog.getByRole('alert')).toContainText('Merging distinct authored nets')
+    await expect(editor).toHaveValue(movedBytes)
+    await graphical.getByLabel('End point').selectOption('SW1-q')
+    await graphical.getByRole('button', { name: 'Connect points' }).click()
+    await expect(dialog.getByRole('status')).toHaveText('Native graphical edit saved.')
+    const wiredBytes = await editor.inputValue()
+    const wired = JSON.parse(wiredBytes)
+    expect(wired.payload.schematic.wires).toEqual([expect.objectContaining({ start: 'G-left', end: 'SW1-q', net: 'left' })])
+    expect(wired.payload.schematic.nets).toEqual(moved.payload.schematic.nets)
     const staleSave = await page.request.post('http://127.0.0.1:18173/project', {
       headers: { Origin: new URL(page.url()).origin, Authorization: 'Bearer ' + nativeToken },
-      data: { ...stale, contents: schematic, action: 'save', id: 'schematic' },
+      data: { basis: { manifest_revision: stale.manifest_revision, document_revision: stale.document_revision,
+        resource_revisions: stale.resource_revisions }, action: 'edit_design', id: 'schematic',
+        edit: { kind: 'move_symbol', instance: 'G', placement: 'placement', delta_nm: [1000, 0] } },
     })
     expect(staleSave.status()).toBe(409)
+
+    await dialog.getByLabel('Native document', { exact: true }).selectOption('assembly')
+    const assemblyEditor = dialog.getByRole('region', { name: 'Native 3D assembly' })
+    await expect(assemblyEditor.getByLabel('Assembly placement origins')).toBeVisible()
+    await assemblyEditor.getByLabel('Assembly placement', { exact: true }).selectOption('child')
+    await expect(assemblyEditor.getByRole('button', { name: '+X', exact: true })).toBeDisabled()
+    await assemblyEditor.getByLabel('Assembly placement', { exact: true }).selectOption('free')
+    await assemblyEditor.getByRole('button', { name: '+X', exact: true }).click()
+    await expect(dialog.getByRole('status')).toHaveText('Native graphical edit saved.')
+    const assemblyBytes = await editor.inputValue()
+    expect(JSON.parse(assemblyBytes).payload.assembly.instances).toEqual([
+      { ...free, transform: { ...free.transform, translation_mm: [1.125, 2, 3] } }, frame, child,
+    ])
     await dialog.getByRole('button', { name: 'Close native project' }).click()
     await dialog.getByLabel('Project helper token').fill(nativeToken)
     await dialog.getByRole('button', { name: 'Open native project' }).click()
+    await dialog.getByLabel('Native document', { exact: true }).selectOption('assembly')
+    await expect(editor).toHaveValue(assemblyBytes)
     await dialog.getByLabel('Native document', { exact: true }).selectOption('schematic')
-    await expect(editor).toHaveValue(bytes)
+    await expect(editor).toHaveValue(wiredBytes)
     const projection = localResponse('project')
     await dialog.getByRole('button', { name: 'Generate CircuitGraph 1.3' }).click()
     await expect(dialog.getByRole('status')).toHaveText('Projection ready for validation and saving.')
@@ -86,6 +145,7 @@ test('runs a native AND projection and displays persisted digital evidence', asy
       name: 'projection.json', mimeType: 'application/json', buffer: Buffer.from(graph),
     })
     await expect(dialog.getByRole('status')).toHaveText('Schematic updated from the projection.')
+    nativeSchematicSha256 = createHash('sha256').update(await editor.inputValue()).digest('hex')
     await dialog.getByRole('button', { name: 'Generate CircuitGraph 1.3' }).click()
     await expect(dialog.getByRole('status')).toHaveText('Projection ready for validation and saving.')
     await dialog.getByText('Native project package', { exact: true }).click()
@@ -93,8 +153,11 @@ test('runs a native AND projection and displays persisted digital evidence', asy
     await expect(dialog.getByRole('status')).toContainText('Exported')
     await dialog.getByRole('button', { name: 'Verify .cirpkg' }).click()
     await expect(dialog.getByRole('status')).toContainText('Verified')
+    const restored = localResponse('restore_package')
     await dialog.getByRole('button', { name: 'Restore to new folder' }).click()
     await expect(dialog.getByRole('status')).toContainText('Restored')
+    const { directory } = await (await restored).json()
+    expect(await readFile(join(directory, 'assembly.cir3d'), 'utf8')).toBe(assemblyBytes)
   } else {
     await dialog.getByLabel('Projection file').setInputFiles(source!)
   }
@@ -104,7 +167,13 @@ test('runs a native AND projection and displays persisted digital evidence', asy
   await dialog.getByRole('button', { name: 'Validate and save projection' }).click()
   const document = await (await saved).json()
   expect(document.graph.provenance.kind).toBe('native')
-  if (nativeToken) expect(document.graph.sheets[0].name).toBe('AND timing verification')
+  if (nativeToken) {
+    expect(document.graph.sheets[0].name).toBe('AND timing verification')
+    expect(document.graph.provenance).toMatchObject({ project_id: 'native-and', schematic_id: 'schematic' })
+    expect(document.graph.provenance.resources).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: 'schematic', sha256: nativeSchematicSha256 }),
+    ]))
+  }
   await expect(dialog.getByLabel('Saved circuit revision')).toHaveValue(document.document_id)
   await dialog.getByLabel('Signal names (comma-separated)').fill('L.sense,CLK.tick,SW1.q,P.sense')
   await dialog.getByLabel('Test vectors (JSON)').fill(JSON.stringify([
@@ -113,6 +182,52 @@ test('runs a native AND projection and displays persisted digital evidence', asy
     { time_ns: 60, inputs: { 'SW1.q': 1 } },
     { time_ns: 80, inputs: { 'SW2.q': 0 } },
   ]))
+  let stopEvidence: { experimentId: string; state: string } | undefined
+  if (nativeToken) {
+    const createPath = '/api/v3/experiments'
+    const isCreate = (url: URL) => url.pathname === createPath
+    let committed!: (record: ExperimentRecord) => void
+    let release!: () => void
+    const serverRecord = new Promise<ExperimentRecord>(resolve => { committed = resolve })
+    const allowLoss = new Promise<void>(resolve => { release = resolve })
+    let creates = 0, runs = 0
+    const watchStart = (request: import('@playwright/test').Request) => {
+      if (request.method() !== 'POST') return
+      const path = new URL(request.url()).pathname
+      if (path === createPath) creates++
+      if (/^\/api\/experiments\/[^/]+\/run$/.test(path)) runs++
+    }
+    page.on('request', watchStart)
+    await page.route(isCreate, async route => {
+      if (route.request().method() !== 'POST') return route.continue()
+      const response = await route.fetch({ maxRetries: 0 })
+      expect(response.status()).toBe(201)
+      committed(await response.json())
+      await allowLoss
+      await route.abort('connectionreset')
+    })
+    try {
+      await dialog.getByRole('button', { name: 'Run saved circuit' }).click()
+      const record = await serverRecord
+      const path = '/api/experiments/' + record.experiment_id
+      const stopped = page.waitForResponse(response =>
+        new URL(response.url()).pathname === path + '/stop' && response.request().method() === 'POST')
+      await dialog.getByRole('button', { name: 'Stop', exact: true }).click()
+      release()
+      expect((await stopped).ok()).toBe(true)
+      await expect.poll(async () => {
+        const response = await page.request.get(path)
+        expect(response.ok()).toBe(true)
+        return (await response.json()).state
+      }, { timeout: 30000 }).toBe('COMPLETE')
+      expect({ creates, runs }).toEqual({ creates: 1, runs: 0 })
+      stopEvidence = { experimentId: record.experiment_id, state: 'COMPLETE' }
+    } finally {
+      release()
+      page.off('request', watchStart)
+      await page.unroute(isCreate)
+    }
+  }
   const created = page.waitForResponse(response =>
     new URL(response.url()).pathname === '/api/v3/experiments' && response.request().method() === 'POST')
   await dialog.getByRole('button', { name: 'Run saved circuit' }).click()
@@ -159,6 +274,6 @@ test('runs a native AND projection and displays persisted digital evidence', asy
   console.log(JSON.stringify({
     nativeExperimentId: createdRecord.experiment_id, captureId: capture!.capture_id, captureSha256, sampleCount: evidence.sample_count,
     circuitRevision: document.revision, replayedWrites: replay.length,
-    nativeAuthoring: !!nativeToken,
+    nativeAuthoring: !!nativeToken, nativeSchematicSha256, stop: stopEvidence,
   }))
 })

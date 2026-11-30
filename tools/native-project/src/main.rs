@@ -1,6 +1,8 @@
 //! The local workbench grants access to one operator-selected native project.
 #![forbid(unsafe_code)]
 
+mod design;
+
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, FromRequest, Request as HttpRequest, State},
@@ -12,9 +14,13 @@ use cirnet_contracts_format_projection::{
     ImportBindings, ProjectionInput, ProjectionResource, plan_schematic_import, project,
 };
 use cirnet_project_manager::{
-    Command, ProjectSession, Registration,
-    format::{CodecRegistry, Digest, DocumentEntry, Limits, Manifest, package::Compression},
+    Command, ProjectSession, ReadContext, Registration,
+    format::{
+        CodecRegistry, Digest, DocumentEntry, Limits, Manifest, engineering::EngineeringDocument,
+        package::Compression,
+    },
 };
+use design::DesignEdit;
 use rand::RngCore;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -56,9 +62,16 @@ enum Request {
         resource_revisions: BTreeMap<String, Digest>,
         contents: String,
     },
+    EditDesign {
+        id: String,
+        basis: EditBasis,
+        edit: DesignEdit,
+    },
     Project {
         schematic: String,
         assembly: Option<String>,
+        manifest_revision: Option<Digest>,
+        document_revision: Option<Digest>,
     },
     ImportProjection {
         schematic: String,
@@ -69,6 +82,36 @@ enum Request {
     ExportPackage,
     VerifyPackage,
     RestorePackage,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EditBasis {
+    manifest_revision: Digest,
+    document_revision: Digest,
+    resource_revisions: BTreeMap<String, Digest>,
+}
+
+fn outdated() -> Failure {
+    Failure(
+        StatusCode::CONFLICT,
+        "The native project has a newer revision.".into(),
+    )
+}
+
+impl EditBasis {
+    fn check(&self, id: &str, context: &ReadContext) -> Result<(), Failure> {
+        if &self.manifest_revision != context.manifest_revision()
+            || context.resource_revision(id) != Some(&self.document_revision)
+            || context.resource_revisions().len() != self.resource_revisions.len()
+            || context
+                .resource_revisions()
+                .any(|(id, value)| self.resource_revisions.get(id) != Some(value))
+        {
+            return Err(outdated());
+        }
+        Ok(())
+    }
 }
 
 #[derive(Deserialize)]
@@ -115,6 +158,53 @@ fn current_resources(
     session.read_revisions(&ids)
 }
 
+fn read_document(session: &ProjectSession, id: &str) -> Outcome {
+    let context = session.read_set(&[id]).map_err(validation)?;
+    let document = context
+        .document(id)
+        .ok_or_else(|| validation("Document unavailable."))?;
+    let resources = current_resources(session).map_err(validation)?;
+    session.validate_read_set(&context).map_err(validation)?;
+    let entry = session
+        .manifest()
+        .documents
+        .iter()
+        .find(|entry| entry.id == id)
+        .ok_or_else(|| validation("Document unavailable."))?;
+    let mut result = json!({
+        "manifest_revision": context.manifest_revision(),
+        "document_revision": document.revision,
+        "resource_revisions": resources.resource_revisions().collect::<BTreeMap<_, _>>(),
+        "contents": std::str::from_utf8(&document.bytes).map_err(validation)?,
+    });
+    if design::supports(entry) {
+        let (design, _) = EngineeringDocument::decode(entry, &document.bytes, session.limits())
+            .map_err(validation)?;
+        result["design"] = design::view(&design).map_err(validation)?;
+    }
+    Ok(result)
+}
+
+fn save_document(
+    session: &mut ProjectSession,
+    id: String,
+    bytes: Vec<u8>,
+    basis: &ReadContext,
+    codecs: &CodecRegistry,
+) -> Result<(), Failure> {
+    let command = session
+        .prepare(
+            Command::SaveDocument {
+                id,
+                bytes: Box::new(Cursor::new(bytes)),
+            },
+            basis,
+        )
+        .map_err(validation)?;
+    session.execute(command, codecs).map_err(validation)?;
+    Ok(())
+}
+
 fn native_command(bridge: &Bridge, request: Request) -> Outcome {
     let limits = Limits::default();
     if let Request::Create { project_id, name } = request {
@@ -125,29 +215,10 @@ fn native_command(bridge: &Bridge, request: Request) -> Outcome {
     }
     let mut session = ProjectSession::open(&bridge.manifest, limits).map_err(validation)?;
     let codecs = CodecRegistry::new();
-    let outdated = || {
-        Failure(
-            StatusCode::CONFLICT,
-            "The native project has a newer revision.".into(),
-        )
-    };
     match request {
         Request::Create { .. } => unreachable!(),
         Request::Open => Ok(summary(&session)),
-        Request::Read { id } => {
-            let context = session.read_set(&[&id]).map_err(validation)?;
-            let document = context
-                .document(&id)
-                .ok_or_else(|| validation("Document unavailable."))?;
-            let resources = current_resources(&session).map_err(validation)?;
-            session.validate_read_set(&context).map_err(validation)?;
-            Ok(json!({
-                "manifest_revision": context.manifest_revision(),
-                "document_revision": document.revision,
-                "resource_revisions": resources.resource_revisions().collect::<BTreeMap<_, _>>(),
-                "contents": std::str::from_utf8(&document.bytes).map_err(validation)?,
-            }))
-        }
+        Request::Read { id } => read_document(&session, &id),
         Request::Register {
             manifest_revision,
             documents,
@@ -177,36 +248,64 @@ fn native_command(bridge: &Bridge, request: Request) -> Outcome {
             contents,
         } => {
             let basis = current_resources(&session).map_err(validation)?;
-            if &manifest_revision != basis.manifest_revision()
-                || basis.resource_revision(&id) != Some(&document_revision)
-                || basis.resource_revisions().len() != resource_revisions.len()
-                || basis
-                    .resource_revisions()
-                    .any(|(id, value)| resource_revisions.get(id) != Some(value))
-            {
+            EditBasis {
+                manifest_revision,
+                document_revision,
+                resource_revisions,
+            }
+            .check(&id, &basis)?;
+            save_document(&mut session, id, contents.into_bytes(), &basis, &codecs)?;
+            Ok(summary(&session))
+        }
+        Request::EditDesign {
+            id,
+            basis: expected,
+            edit,
+        } => {
+            let basis = current_resources(&session).map_err(validation)?;
+            expected.check(&id, &basis)?;
+            let context = session.read_set(&[&id]).map_err(validation)?;
+            let document = context
+                .document(&id)
+                .ok_or_else(|| validation("Document unavailable."))?;
+            if document.revision != expected.document_revision {
                 return Err(outdated());
             }
-            let command = session
-                .prepare(
-                    Command::SaveDocument {
-                        id,
-                        bytes: Box::new(Cursor::new(contents.into_bytes())),
-                    },
-                    &basis,
-                )
+            let entry = session
+                .manifest()
+                .documents
+                .iter()
+                .find(|entry| entry.id == id)
+                .ok_or_else(|| validation("Document unavailable."))?;
+            let (mut design, extensions) =
+                EngineeringDocument::decode(entry, &document.bytes, &limits).map_err(validation)?;
+            edit.apply(&mut design).map_err(validation)?;
+            let bytes = design
+                .encode(entry, extensions, &limits)
                 .map_err(validation)?;
-            session.execute(command, &codecs).map_err(validation)?;
-            Ok(summary(&session))
+            save_document(&mut session, id.clone(), bytes, &basis, &codecs)?;
+            Ok(json!({"project": summary(&session), "document": read_document(&session, &id)?}))
         }
         Request::Project {
             schematic,
             assembly,
+            manifest_revision,
+            document_revision,
         } => {
             let mut roots = vec![schematic.as_str()];
             roots.extend(assembly.as_deref());
             let context = session
                 .read_projection_context(&roots, PROJECT_BYTES as u64)
                 .map_err(validation)?;
+            if manifest_revision
+                .as_ref()
+                .is_some_and(|revision| revision != context.read_context().manifest_revision())
+                || document_revision.as_ref().is_some_and(|revision| {
+                    context.read_context().resource_revision(&schematic) != Some(revision)
+                })
+            {
+                return Err(outdated());
+            }
             let resources = context
                 .resource_revisions()
                 .map(|(id, revision)| ProjectionResource {
