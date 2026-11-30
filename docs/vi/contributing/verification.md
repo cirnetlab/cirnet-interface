@@ -10,9 +10,39 @@ Luồng push chọn mã nguồn sản phẩm Contracts của Foundation
 `1.0.0-candidate.2` đã qua kiểm chứng. Workflow đóng gói công cụ cấp phát
 artifact cùng SDK được sinh và xác minh tài liệu OpenAPI do Remote xuất.
 
-Đặt `CIRNET_DEPENDENCIES_READ_TOKEN` trong [Actions secrets của repo Interface](https://github.com/cirnetlab/cirnet-interface/settings/secrets/actions). Dùng fine-grained token có resource owner là `cirnetlab` và quyền `Contents: read` trên cả `cirnet-contracts` lẫn `cirnet-remote`. Cả hai bước checkout dùng secret này.
+Cung cấp `CIRNET_DEPENDENCIES_READ_TOKEN` qua [Actions secrets cấp Organization](https://github.com/organizations/cirnetlab/settings/secrets/actions) hoặc secret cấp repository khi cần. Dùng fine-grained token có resource owner là `cirnetlab` và quyền `Contents: read` trên cả `cirnet-contracts` lẫn `cirnet-remote`. Cả hai bước checkout dùng secret này. Secret cùng tên cấp repository được ưu tiên hơn secret cấp Organization.
 
-Khi chạy thủ công, chọn mã lượt chạy **Windows x64 native candidate** của Remote và `manifestSha256` đã duyệt. Cấu hình `CIRNET_READ_TOKEN` có quyền đọc Actions của Remote. Cả hai chế độ đều build và chạy bộ kiểm thử thành phần cùng kiểm thử nền tảng Chromium.
+Khi chạy thủ công, chọn mã lượt chạy **Windows x64 native candidate** của Remote và `manifestSha256` đã duyệt. Cung cấp `CIRNET_READ_TOKEN` có quyền `Actions: read` trên Remote qua cơ chế secret tương tự. Giữ nguyên hai tên secret; có thể dùng chung token chỉ đọc khi token có đủ quyền cần thiết. Cả hai chế độ đều build và chạy bộ kiểm thử thành phần cùng kiểm thử nền tảng Chromium.
+
+## Nghiệm thu Interface Phase 02 — 2026-11-30
+
+Phần Interface thuộc Phase 02 — Core System Integration được nghiệm thu
+ngày 2026-11-30 tại commit nguồn `3ca77dbf3b98b925089b036342380a00667509c9`.
+
+| Kiểm chứng | Kết quả |
+| --- | --- |
+| [Kiểm chứng push với baseline đóng băng](https://github.com/cirnetlab/cirnet-interface/actions/runs/46407218213) | PASS |
+| [Kiểm chứng ứng viên đã duyệt, lần 2](https://github.com/cirnetlab/cirnet-interface/actions/runs/46420485946/attempts/2) | PASS — xác minh artifact, bootstrap SDK, kiểm thử thành phần, build và 38 bài kiểm thử nền tảng Chromium |
+| Ứng viên cài đặt cục bộ | PASS — di chuyển ký hiệu schematic, nối dây cùng net, undo/redo, di chuyển assembly tự do, lưu/mở lại, khôi phục package, Run, Stop, bản thu và kết nối lại |
+
+Lượt chạy đã duyệt sử dụng [ứng viên Remote 46407277135, lần 2](https://github.com/cirnetlab/cirnet-remote/actions/runs/46407277135/attempts/2)
+với SHA-256 manifest
+`c604ead680514efaa961c8d7763f164aab683338c3b572b14f8a17ca388d4e22`,
+Remote `a09ce1bb295793f2f061545d0e67688adfd88635` và Contracts bổ sung
+`12b3c29d484730cfd75a1862e997588df424d90f`. Lượt chạy thủ công đầu tiên
+thất bại trước khi build do thiếu secret đọc artifact. Kiểm thử nền tảng
+trên GitHub khác với nghiệm thu E2E bản cài đặt sử dụng các tiến trình thật.
+
+Chỉnh sửa đồ họa native bao gồm các thao tác đã triển khai trong panel dự
+án native Virtual Digital. Workbench chính, tài liệu lịch sử và phục hồi,
+placement gắn kết, assignment và chỉnh sửa memory vẫn là các đường tương
+thích được hỗ trợ. Không loại bỏ khi chưa có giải pháp thay thế đã kiểm
+chứng hoặc ranh giới giữ lại rõ ràng.
+
+[Hồ sơ nghiệm thu hệ thống tại Remote](https://github.com/cirnetlab/cirnet-remote/blob/ddd3cd2a2e93a7abc2dc15852a33a077a53248de/docs/vi/operations/native-candidate.md)
+ghi nhận bộ nguồn và định danh artifact đã nghiệm thu. Commit tài liệu không
+thay thế commit nguồn đã nghiệm thu. Triển khai sản xuất và thực thi vật lý
+nằm ngoài phạm vi nghiệm thu này.
 
 ## Kiểm tra cục bộ
 

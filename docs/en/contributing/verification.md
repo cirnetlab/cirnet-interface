@@ -10,9 +10,39 @@ The push lane selects the production Contracts source of qualified Foundation
 `1.0.0-candidate.2`. It packages the allocator alongside the generated SDK
 and verifies the Remote OpenAPI handoff.
 
-Set the [Interface repository Actions secret](https://github.com/cirnetlab/cirnet-interface/settings/secrets/actions) `CIRNET_DEPENDENCIES_READ_TOKEN` to a fine-grained token with resource owner `cirnetlab` and `Contents: read` on both `cirnet-contracts` and `cirnet-remote`. Both checkouts use this secret.
+Provide `CIRNET_DEPENDENCIES_READ_TOKEN` through [organization Actions secrets](https://github.com/organizations/cirnetlab/settings/secrets/actions) or a repository secret where necessary. Use a fine-grained token with resource owner `cirnetlab` and `Contents: read` on both `cirnet-contracts` and `cirnet-remote`. Both checkouts use this secret. A same-name repository secret takes precedence over the organization secret.
 
-For a manual run, select a Remote **Windows x64 native candidate** run ID and the reviewed `manifestSha256`. Set `CIRNET_READ_TOKEN` with Actions read access to Remote. Both paths run the component build, unit checks and Chromium platform tests.
+For a manual run, select a Remote **Windows x64 native candidate** run ID and the reviewed `manifestSha256`. Provide `CIRNET_READ_TOKEN` with `Actions: read` on Remote through the same secret mechanism. Keep both secret names; a shared read-only token may serve both when it has the required permissions. Both paths run the component build, unit checks and Chromium platform tests.
+
+## Phase 02 Interface qualification — 2026-11-30
+
+The Interface contribution to Phase 02 — Core System Integration was accepted
+on 2026-11-30 at source commit `3ca77dbf3b98b925089b036342380a00667509c9`.
+
+| Check | Result |
+| --- | --- |
+| [Frozen-baseline push verification](https://github.com/cirnetlab/cirnet-interface/actions/runs/46407218213) | PASS |
+| [Reviewed candidate verification, attempt 2](https://github.com/cirnetlab/cirnet-interface/actions/runs/46420485946/attempts/2) | PASS — artifact verification, SDK bootstrap, component checks, build and 38 Chromium platform tests |
+| Local installed candidate | PASS — native schematic movement, same-net wiring, undo/redo, free assembly translation, save/reopen, package restoration, Run, Stop, capture and reconnect |
+
+The reviewed run consumed [Remote candidate 46407277135, attempt 2](https://github.com/cirnetlab/cirnet-remote/actions/runs/46407277135/attempts/2)
+with manifest SHA-256
+`c604ead680514efaa961c8d7763f164aab683338c3b572b14f8a17ca388d4e22`,
+Remote `a09ce1bb295793f2f061545d0e67688adfd88635` and additive Contracts
+`12b3c29d484730cfd75a1862e997588df424d90f`. The first manual attempt failed
+before build because the artifact-read secret was unavailable. The hosted
+platform suite is distinct from the installed real-process E2E qualification.
+
+Native graphical authoring covers the implemented operations in the Virtual
+Digital native project panel. The main workbench, historical document and
+recovery paths, mounted placement, assignments and memory editing remain
+supported compatibility paths. Do not retire them without a verified
+replacement or explicitly retained boundary.
+
+The [Remote system qualification record](https://github.com/cirnetlab/cirnet-remote/blob/ddd3cd2a2e93a7abc2dc15852a33a077a53248de/docs/en/operations/native-candidate.md)
+records the accepted system selection and artifact identities. Documentation
+commits do not replace the qualified source commit. Production deployment
+and physical execution remain outside this acceptance.
 
 ## Local checks
 
