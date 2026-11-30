@@ -9,6 +9,7 @@ import type { AssignmentView } from '../../types/assignment'
 import type { StationDescriptor } from '../../types/station'
 import { canStationExecute } from '../../types/station'
 import { parseExperiment, experimentsApi } from '../../services/api/experiments'
+import { virtualDigitalApi } from '../../services/api/virtualDigital'
 import { assignmentsApi } from '../../services/api/assignments'
 import { historyApi } from '../../services/api/history'
 import { errorMessage } from '../../services/api/client'
@@ -106,6 +107,11 @@ export const useExperimentStore=defineStore('experiment',{
         ...(configuration?.generator_config?{generator_config:configuration.generator_config}:{}),
         ...(configuration?.test_vectors?{test_vectors:configuration.test_vectors}:{})})) as ExperimentInput
       return this.lifecycle().run(body)
+    },
+    async runVirtualDocument(target:StationDescriptor,body:ExperimentInput):Promise<boolean> {
+      if(this.busy||target.mode!=='simulation'||!canStationExecute(target)) return false
+      this.error=null;this.activeId=null;this.requestSelectionVersion=this.selectionVersion;presentation.get(this)?.useCapture(null)
+      return this.lifecycle().run(body,virtualDigitalApi.createExperiment)
     },
     async stop():Promise<void> {await this.lifecycle().stop()},
     async reconcileOperations(signal?:AbortSignal){await this.lifecycle().reconcile(readScope(this,signal).signal)},

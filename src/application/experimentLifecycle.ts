@@ -77,7 +77,7 @@ export class ExperimentLifecycleController {
     }
     return null
   }
-  private async invoke(identity:Identity,signal:AbortSignal,body?:ExperimentCreate):Promise<ExperimentRecord|null>{
+  private async invoke(identity:Identity,signal:AbortSignal,body?:ExperimentCreate,create=this.ports.create):Promise<ExperimentRecord|null>{
     // Persist only identity before dispatch. Storage failure blocks new output
     // intent, while an explicit authenticated Stop remains available.
     try{const pending=this.ports.observations?.begin({kind:identity.kind,key:identity.key,...(identity.id?{experimentId:identity.id}:{})},identity.kind==='stop'?{ifAvailable:true}:undefined);if(pending)await pending}
@@ -88,7 +88,7 @@ export class ExperimentLifecycleController {
       await this.tracking(identity.key,true,true);return null
     }
     try{
-      const record=identity.kind==='create'?await this.ports.create(body!,signal,identity.key):await this.ports[identity.kind](identity.id!,signal,identity.key)
+      const record=identity.kind==='create'?await create(body!,signal,identity.key):await this.ports[identity.kind](identity.id!,signal,identity.key)
       if(signal.aborted)return null
       await this.tracking(identity.key,true,identity.kind==='stop')
       if(signal.aborted)return null
@@ -106,13 +106,13 @@ export class ExperimentLifecycleController {
       this.emit();return null
     }
   }
-  async run(body:ExperimentCreate):Promise<boolean>{
+  async run(body:ExperimentCreate,create=this.ports.create):Promise<boolean>{
     if(this.disposed||this.workflow||this.stopTask||this.unknown.size||!isReleasedExperiment(this.ports.owned()))return false
     const generation=++this.generation;this.controller.abort();this.controller=new AbortController()
     const signal=this.controller.signal;this.workflow=true;this.stopRequested=false;this.stopped.clear()
     this.value={pending:true,requestStatus:'creating',controlledExperimentId:null,unresolved:false,error:null};this.emit()
     try{
-      const created=await this.invoke({kind:'create',key:this.ports.key()},signal,JSON.parse(JSON.stringify(body)) as ExperimentCreate)
+      const created=await this.invoke({kind:'create',key:this.ports.key()},signal,JSON.parse(JSON.stringify(body)) as ExperimentCreate,create)
       if(!this.current(generation)||!created)return false
       this.ports.receive(created,true)
       if(this.stopRequested){await this.stop();return false}

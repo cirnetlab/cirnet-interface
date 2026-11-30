@@ -15,6 +15,32 @@ export type OperationOptions<K extends OperationName> = Parameter<K, 'path'> & P
 
 /** Bind paths, methods and runtime response contracts to the generated OpenAPI operation. */
 export async function callOperation<K extends OperationName>(client: ApiClient, name: K, options: OperationOptions<K>): Promise<ApiOperations[K]['response']> {
+  // Generation binds this response DTO to the runtime response validation below.
+  return await executeOperation(client, name, options) as ApiOperations[K]['response']
+}
+
+interface RuntimeOptions {
+  path?: Readonly<Record<string, unknown>>
+  query?: Readonly<Record<string, unknown>>
+  headers?: Readonly<Record<string, unknown>>
+  body?: unknown
+  signal?: AbortSignal
+  acceptStatuses?: number[]
+  maxResponseBytes?: number
+  controlContext?: true
+}
+
+export function hasOperation(name: string): name is OperationName {
+  return Object.hasOwn(apiOperations, name)
+}
+
+/** Optional profiles are selected by the generated handoff bundled with Interface. */
+export function callAvailableOperation(client: ApiClient, name: string, options: RuntimeOptions): Promise<unknown> {
+  if (!hasOperation(name)) throw new ApiError(0, 'UNSUPPORTED_OPERATION', 'The selected API handoff does not include this operation.')
+  return executeOperation(client, name, options)
+}
+
+async function executeOperation(client: ApiClient, name: OperationName, options: RuntimeOptions): Promise<unknown> {
   const operation = apiOperations[name]
   const required=new Set<keyof ContractMap>()
   if(operation.requestContract)required.add(operation.requestContract)
@@ -67,6 +93,5 @@ export async function callOperation<K extends OperationName>(client: ApiClient, 
     if (!Array.isArray(value)) throw new ApiError(0, 'INVALID_RESPONSE', 'The API returned an invalid list.')
     return value.map(item => parseLab(contract, item))
   } })
-  // Generation binds this operation's response DTO to the same validated contract and array/media mode.
-  return result as ApiOperations[K]['response']
+  return result
 }
