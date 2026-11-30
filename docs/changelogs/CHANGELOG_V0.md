@@ -11,6 +11,7 @@
 ### Added
 
 - Import canonical CircuitGraph projections and run a saved circuit revision from the Simulate ribbon when bundled with the Virtual Digital SDK profile.
+- Edit an operator-selected native project through the locked Project Manager, Format Core and Contracts Projection Adapter.
 
 - Add the seven-tab engineering Ribbon, Activity Bar, independently pinnable docks and a read-only Schematic view of authored circuit connections.
 - Introduce the CIRNET LAB Light Workbench with a Project Explorer, docked PropertyManager, command search and reversible Focus Mode.

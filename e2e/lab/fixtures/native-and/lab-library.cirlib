@@ -1,0 +1,361 @@
+{
+  "extensions": {},
+  "format": "cirnet.document",
+  "format_version": "1.0",
+  "id": "lab-library",
+  "kind": "library",
+  "payload": {
+    "controls": [
+      {
+        "component": "source",
+        "controls": [
+          {
+            "id": "state",
+            "width": 1
+          }
+        ],
+        "revision": "r1"
+      }
+    ],
+    "library": {
+      "components": [
+        {
+          "id": "source",
+          "name": "source",
+          "pins": [
+            {
+              "function": "output",
+              "id": "q"
+            }
+          ],
+          "revision": "r1",
+          "variants": [
+            {
+              "id": "logical",
+              "units": [
+                {
+                  "pins": [
+                    {
+                      "logical_pin": "q",
+                      "symbol_pin": "q"
+                    }
+                  ],
+                  "symbol": "source",
+                  "unit": "main"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "and-gate",
+          "name": "and-gate",
+          "pins": [
+            {
+              "function": "input",
+              "id": "left"
+            },
+            {
+              "function": "input",
+              "id": "right"
+            },
+            {
+              "function": "output",
+              "id": "result"
+            }
+          ],
+          "revision": "r1",
+          "variants": [
+            {
+              "id": "logical",
+              "units": [
+                {
+                  "pins": [
+                    {
+                      "logical_pin": "left",
+                      "symbol_pin": "left"
+                    },
+                    {
+                      "logical_pin": "right",
+                      "symbol_pin": "right"
+                    },
+                    {
+                      "logical_pin": "result",
+                      "symbol_pin": "result"
+                    }
+                  ],
+                  "symbol": "and-gate",
+                  "unit": "main"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "indicator",
+          "name": "indicator",
+          "pins": [
+            {
+              "function": "input",
+              "id": "sense"
+            }
+          ],
+          "revision": "r1",
+          "variants": [
+            {
+              "id": "logical",
+              "units": [
+                {
+                  "pins": [
+                    {
+                      "logical_pin": "sense",
+                      "symbol_pin": "sense"
+                    }
+                  ],
+                  "symbol": "indicator",
+                  "unit": "main"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "clock",
+          "name": "clock",
+          "pins": [
+            {
+              "function": "output",
+              "id": "tick"
+            }
+          ],
+          "revision": "r1",
+          "variants": [
+            {
+              "id": "logical",
+              "units": [
+                {
+                  "pins": [
+                    {
+                      "logical_pin": "tick",
+                      "symbol_pin": "tick"
+                    }
+                  ],
+                  "symbol": "clock",
+                  "unit": "main"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "probe",
+          "name": "probe",
+          "pins": [
+            {
+              "function": "input",
+              "id": "sense"
+            }
+          ],
+          "revision": "r1",
+          "variants": [
+            {
+              "id": "logical",
+              "units": [
+                {
+                  "pins": [
+                    {
+                      "logical_pin": "sense",
+                      "symbol_pin": "sense"
+                    }
+                  ],
+                  "symbol": "probe",
+                  "unit": "main"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "footprints": [],
+      "name": "Virtual Digital fixture",
+      "namespace": "cirnet.phase-02",
+      "symbols": [
+        {
+          "id": "source",
+          "units": [
+            {
+              "id": "main",
+              "pins": [
+                {
+                  "at_nm": [
+                    0,
+                    0
+                  ],
+                  "id": "q"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "and-gate",
+          "units": [
+            {
+              "id": "main",
+              "pins": [
+                {
+                  "at_nm": [
+                    0,
+                    0
+                  ],
+                  "id": "left"
+                },
+                {
+                  "at_nm": [
+                    0,
+                    100
+                  ],
+                  "id": "right"
+                },
+                {
+                  "at_nm": [
+                    0,
+                    200
+                  ],
+                  "id": "result"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "indicator",
+          "units": [
+            {
+              "id": "main",
+              "pins": [
+                {
+                  "at_nm": [
+                    0,
+                    0
+                  ],
+                  "id": "sense"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "clock",
+          "units": [
+            {
+              "id": "main",
+              "pins": [
+                {
+                  "at_nm": [
+                    0,
+                    0
+                  ],
+                  "id": "tick"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "probe",
+          "units": [
+            {
+              "id": "main",
+              "pins": [
+                {
+                  "at_nm": [
+                    0,
+                    0
+                  ],
+                  "id": "sense"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "version": "r1"
+    },
+    "ports": [
+      {
+        "component": "source",
+        "ports": [
+          {
+            "direction": "output",
+            "domain": "digital",
+            "pin": "q",
+            "width": 1
+          }
+        ],
+        "revision": "r1"
+      },
+      {
+        "component": "and-gate",
+        "ports": [
+          {
+            "direction": "input",
+            "domain": "digital",
+            "pin": "left",
+            "width": 1
+          },
+          {
+            "direction": "input",
+            "domain": "digital",
+            "pin": "right",
+            "width": 1
+          },
+          {
+            "direction": "output",
+            "domain": "digital",
+            "pin": "result",
+            "width": 1
+          }
+        ],
+        "revision": "r1"
+      },
+      {
+        "component": "indicator",
+        "ports": [
+          {
+            "direction": "input",
+            "domain": "digital",
+            "pin": "sense",
+            "width": 1
+          }
+        ],
+        "revision": "r1"
+      },
+      {
+        "component": "clock",
+        "ports": [
+          {
+            "direction": "output",
+            "domain": "clock",
+            "pin": "tick",
+            "width": 1
+          }
+        ],
+        "revision": "r1"
+      },
+      {
+        "component": "probe",
+        "ports": [
+          {
+            "direction": "input",
+            "domain": "digital",
+            "pin": "sense",
+            "width": 1
+          }
+        ],
+        "revision": "r1"
+      }
+    ]
+  },
+  "schema_version": "cirnet-library-1.1"
+}

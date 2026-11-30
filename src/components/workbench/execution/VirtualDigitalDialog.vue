@@ -10,9 +10,13 @@ import { useExperimentStore } from '../../../stores/lab/experiment'
 import { useStationStore } from '../../../stores/lab/station'
 import { canStationExecute } from '../../../types/station'
 import type { ExperimentInput } from '../../../types/experiment'
+import NativeProjectPanel from './NativeProjectPanel.vue'
 
 const auth = useAuthStore(), projects = useProjectStore(), station = useStationStore(), experiments = useExperimentStore()
 const dialog = ref<HTMLDialogElement>()
+const projectionInput = ref<HTMLInputElement>()
+const nativeProjectOpen = ref(false), projection = ref<string>()
+const nativeProject = ref<InstanceType<typeof NativeProjectPanel>>()
 const projectId = ref(''), documentId = ref(''), stationId = ref('')
 const name = ref(''), signals = ref(''), duration = ref(100), vectors = ref('')
 const file = ref<File>(), error = ref<string>(), busy = ref(false), cursor = ref<string | null>(null)
@@ -29,20 +33,27 @@ function resetRequest() {
   busy.value = false
   error.value = undefined
 }
-function close() {
+function close(force = false) {
+  if (!force && nativeProject.value?.dirty) {
+    error.value = 'Save or discard the native document edit before closing.'
+    return
+  }
   resetRequest()
   projectId.value = ''
   records.value = []
   documentId.value = ''
   cursor.value = null
   file.value = undefined
+  nativeProjectOpen.value = false
+  projection.value = undefined
   name.value = ''
   signals.value = ''
   duration.value = 100
   vectors.value = ''
-  dialog.value?.close()
+  if (projectionInput.value) projectionInput.value.value = ''
+  if (dialog.value?.open) dialog.value.close()
 }
-watch(() => auth.connectionEpoch, close)
+watch(() => auth.connectionEpoch, () => close(true))
 onBeforeUnmount(() => request.abort())
 
 async function submit(action: (signal: AbortSignal) => Promise<void>) {
@@ -73,6 +84,7 @@ watch(projectId, id => {
 
 async function open() {
   dialog.value?.showModal()
+  nativeProjectOpen.value = true
   await submit(async signal => {
     await projects.loadProjects()
     if (!signal.aborted) projectId.value = projects.selectedProjectId ?? projects.projects[0]?.project_id ?? ''
@@ -80,16 +92,26 @@ async function open() {
 }
 
 function chooseFile(event: Event) {
+  projection.value = undefined
   file.value = (event.target as HTMLInputElement).files?.[0]
   name.value = file.value?.name.replace(/\.json$/i, '') ?? ''
 }
 
+function useProjection(contents: string, id: string) {
+  file.value = undefined
+  if (projectionInput.value) projectionInput.value.value = ''
+  projection.value = contents
+  name.value = id
+}
+
 async function importProjection() {
-  const selection = file.value, label = name.value.trim(), project = projectId.value
-  if (!selection || !label || !project) return
+  const selection = file.value, generated = projection.value, label = name.value.trim(), project = projectId.value
+  if ((!selection && !generated) || !label || !project) return
   await submit(async signal => {
-    if (selection.size > MAX_CIRCUIT_FILE_BYTES) throw new Error('Projection exceeds the circuit file size limit.')
-    const graph = parseDocumentJson(new TextDecoder('utf-8', { fatal: true }).decode(await selection.arrayBuffer()), 'structural')
+    if ((selection?.size ?? 0) > MAX_CIRCUIT_FILE_BYTES) throw new Error('Projection exceeds the circuit file size limit.')
+    const text = generated ?? new TextDecoder('utf-8', { fatal: true }).decode(await selection!.arrayBuffer())
+    if (new TextEncoder().encode(text).length > MAX_CIRCUIT_FILE_BYTES) throw new Error('Projection exceeds the circuit file size limit.')
+    const graph = parseDocumentJson(text, 'structural')
     if (signal.aborted) return
     await virtualDigitalApi.validate(graph, signal)
     const saved = await virtualDigitalApi.createCircuit(project, label, graph, signal)
@@ -97,7 +119,9 @@ async function importProjection() {
     records.value = [saved, ...records.value]
     documentId.value = saved.documentId
     file.value = undefined
+    projection.value = undefined
     name.value = ''
+    if (projectionInput.value) projectionInput.value.value = ''
   })
 }
 
@@ -113,7 +137,9 @@ async function run() {
       ...(items.length ? { capture_config: { signals: items, duration_ns: duration.value } } : {}),
       ...(vectors.value.trim() ? { test_vectors: parseDocumentJson(vectors.value, 'structural') as ExperimentInput['test_vectors'] } : {}),
     }
-    if (await experiments.runVirtualDocument(selectedStation, body)) close()
+    if (await experiments.runVirtualDocument(selectedStation, body)) {
+      if (!nativeProject.value?.dirty) close()
+    }
     else if (experiments.error) error.value = experiments.error
   })
 }
@@ -122,8 +148,9 @@ async function run() {
 <template>
   <button type="button" :disabled="!auth.principal" @click="open">Virtual Digital</button>
   <dialog ref="dialog" class="overlay-modal overlay-surface overlay-controls virtual-digital"
-    aria-labelledby="virtual-digital-heading" @cancel.prevent="close">
+    aria-labelledby="virtual-digital-heading" @cancel.prevent="close()">
     <h2 id="virtual-digital-heading">Virtual Digital</h2>
+    <NativeProjectPanel v-if="nativeProjectOpen" ref="nativeProject" @projected="useProjection" />
     <label>
       Remote project
       <select v-model="projectId" :disabled="busy">
@@ -133,10 +160,10 @@ async function run() {
     </label>
     <p v-if="!busy && !projects.projects.length">Create a Remote project in the Projects window to store a projection.</p>
     <fieldset :disabled="!projectId || busy">
-      <legend>Import a CircuitGraph 1.3 projection</legend>
-      <label>Projection file <input type="file" accept=".json,application/json" @change="chooseFile"></label>
+      <legend>Save a CircuitGraph 1.3 projection</legend>
+      <label>Projection file <input ref="projectionInput" type="file" accept=".json,application/json" @change="chooseFile"></label>
       <label>Circuit name <input v-model="name" maxlength="128"></label>
-      <button type="button" :disabled="!file || !name.trim()" @click="importProjection">Validate and save projection</button>
+      <button type="button" :disabled="(!file && !projection) || !name.trim()" @click="importProjection">Validate and save projection</button>
     </fieldset>
     <label>
       Saved circuit revision
@@ -164,7 +191,7 @@ async function run() {
     <div class="virtual-digital-actions">
       <button type="button" :disabled="!canRun" @click="run">Run saved circuit</button>
       <button v-if="experiments.canStop" type="button" @click="experiments.stop()">Stop</button>
-      <button type="button" @click="close">Close</button>
+      <button type="button" @click="close()">Close</button>
     </div>
   </dialog>
 </template>

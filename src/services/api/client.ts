@@ -76,6 +76,7 @@ async function readBounded(response: Response, maximum: number, signal: AbortSig
 }
 
 export function createApiClient(options: { baseUrl?: string; timeoutMs?: number; fetcher?: typeof fetch; credentials?: RequestCredentials;
+  sendControlIdentity?: boolean;
   csrfToken?:()=>string|null;controlClientId?:()=>string;onAuthenticationLost?:()=>void } = {}): ApiClient {
   const baseUrl = (options.baseUrl ?? '/api').replace(/\/$/, '')
   function request<T>(path: string, options: ParsedRequestOptions<T>): Promise<T>
@@ -94,7 +95,7 @@ export function createApiClient(options: { baseUrl?: string; timeoutMs?: number;
         const method=request.method??'GET'
         const headers=new Headers({Accept:request.accept??(request.responseType==='arrayBuffer'?'application/octet-stream':'application/json'),
           ...(request.body===undefined?{}:{'Content-Type':'application/json'}),...request.headers})
-        if(method!=='GET'||request.controlContext)headers.set('X-Control-Client',(options.controlClientId??controlClientId)())
+        if(options.sendControlIdentity!==false&&(method!=='GET'||request.controlContext))headers.set('X-Control-Client',(options.controlClientId??controlClientId)())
         if(method!=='GET'&&sessionToken)headers.set('X-CIRNET-CSRF',sessionToken)
         const response = await (options.fetcher ?? globalThis.fetch)(`${baseUrl}${path}`, {
           method, headers,

@@ -7,3 +7,4 @@ dist/
 .runtime/
 .artifacts/
 .build/
+/tools/native-project/target/

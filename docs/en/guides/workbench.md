@@ -41,7 +41,15 @@ Select a generic MEMORY component and open **Hex Editor** to load or save an ima
 
 Use **Inspector** to choose the execution target and configure typed capture, clock and test vectors. Run submits an immutable snapshot. Correct invalid numeric input before Run or Apply. Trigger drafts remain local because current adapters expose no confirmed trigger producer. Stop can cancel a pending Create, and reconnect reconciles the original operation without resubmitting Run.
 
-When the bundled SDK includes the Virtual Digital profile, open **Simulate → Virtual Digital**. Select an owned Remote project and import a CircuitGraph 1.3 projection exported from native engineering tools. Validate and save it, then select the saved circuit revision and a virtual station. Supply capture signals and test vectors when required by the experiment. The standard Stop, History and Signal Monitor controls apply to the resulting experiment. Continue authoring the source project in native engineering tools.
+When the bundled SDK includes the Virtual Digital profile, open **Simulate → Virtual Digital**. Select an owned Remote project and generate or import a CircuitGraph 1.3 projection. Validate and save it, then select the saved circuit revision and a virtual station. Supply capture signals and test vectors when required. The standard Stop, History and Signal Monitor controls apply.
+
+### Author a native project
+
+Run the candidate's `cirnet-native-project` or build it with `cargo build --locked --release --manifest-path tools/native-project/Cargo.toml`. Pass an absolute `.cirproj` path in an existing local directory and the workbench origin, such as `http://127.0.0.1:14173`. Keep the helper running in its terminal and enter the displayed token under **Edit a native project**. The helper listens on `127.0.0.1:18173` and grants access to the selected project and exact origin.
+
+Create or open the project and register a JSON list of document `entry` and `contents` pairs. An entry is the Format Core document descriptor, including its dependency links. Contents is a JSON string containing the exact UTF-8 engineering document. The native editor works with the original `.cirlib`, `.cirsch` and `.cir3d` document data. Save checks the manifest and document revisions read by the editor.
+
+Select an authored schematic and, when applicable, a registered assembly. Generate a coherent CircuitGraph 1.3 projection or apply a supported projection through the checked reverse-import plan. Export and verify a package beside the manifest. Restore creates a separate `.restored` directory. To open the restored project, point a new helper at its `project.cirproj`.
 
 - **Power Supply** edits the selected source's voltage, current limit and power state through the document. Displayed voltage and current are requested settings. Power stays unknown.
 - **Function Generator** shows requested settings and the selected profile's channel availability. Live Apply requires the current tab's acknowledged Run, an owned running execution with a lease, and a supported allocated channel. ACCEPTED records acceptance. APPLIED requires explicit driver acknowledgement. A lost acknowledgement keeps the original operation identity and blocks another Apply until reconciliation or context teardown.

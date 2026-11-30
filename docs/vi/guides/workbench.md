@@ -41,7 +41,15 @@ Chọn linh kiện MEMORY rồi mở **Hex Editor** để tải hoặc lưu ản
 
 Dùng **Inspector** để chọn đích thực thi và cấu hình bản thu, xung nhịp và vector kiểm thử có kiểu. Run gửi một bản chụp cấu hình bất biến. Sửa dữ liệu số không hợp lệ trước khi chọn Run hoặc Apply. Bản nháp trigger giữ cục bộ vì adapter hiện tại chưa có nguồn trigger được xác nhận. Stop có thể hủy Create đang chờ. Khi kết nối lại, ứng dụng đối soát thao tác ban đầu mà không gửi lại Run.
 
-Khi SDK đi kèm có profile Virtual Digital, mở **Simulate → Virtual Digital**. Chọn dự án Remote thuộc quyền sở hữu và nhập bản chiếu CircuitGraph 1.3 xuất từ công cụ kỹ thuật native. Xác thực và lưu, rồi chọn revision mạch đã lưu và trạm mô phỏng. Cung cấp tín hiệu cần thu và vector kiểm thử theo thí nghiệm. Dùng Stop, History và Signal Monitor hiện có với kết quả thí nghiệm. Tiếp tục chỉnh sửa dự án nguồn trong công cụ kỹ thuật native.
+Khi SDK đi kèm có profile Virtual Digital, mở **Simulate → Virtual Digital**. Chọn dự án Remote thuộc quyền sở hữu và tạo hoặc nhập bản chiếu CircuitGraph 1.3. Xác thực và lưu, rồi chọn revision mạch đã lưu và trạm mô phỏng. Cung cấp tín hiệu cần thu và vector kiểm thử khi cần. Dùng Stop, History và Signal Monitor như bình thường.
+
+### Chỉnh sửa dự án native
+
+Chạy `cirnet-native-project` đi kèm ứng viên hoặc build bằng `cargo build --locked --release --manifest-path tools/native-project/Cargo.toml`. Truyền đường dẫn tuyệt đối tới tệp `.cirproj` trong thư mục cục bộ đã có, cùng origin của workbench như `http://127.0.0.1:14173`. Giữ tiến trình chạy trong terminal và nhập token vào **Edit a native project**. Tiến trình nghe tại `127.0.0.1:18173` và cấp quyền cho đúng dự án cùng origin đã chọn.
+
+Tạo hoặc mở dự án, rồi đăng ký danh sách JSON gồm các cặp `entry` và `contents`. Entry là mô tả tài liệu của Format Core, gồm liên kết phụ thuộc. Contents là chuỗi JSON chứa nguyên văn tài liệu UTF-8. Trình chỉnh sửa thao tác trên dữ liệu gốc của `.cirlib`, `.cirsch` và `.cir3d`. Lệnh lưu kiểm tra revision của manifest và tài liệu đã đọc.
+
+Chọn schematic và assembly đã đăng ký nếu cần. Sinh CircuitGraph 1.3 từ ngữ cảnh native nhất quán hoặc nhập ngược bản chiếu qua kế hoạch đã kiểm tra. Xuất và xác minh gói bên cạnh manifest. Restore tạo thư mục `.restored` riêng. Để mở bản khôi phục, trỏ một tiến trình mới đến `project.cirproj` trong thư mục đó.
 
 - **Power Supply** chỉnh điện áp, giới hạn dòng và trạng thái bật của nguồn đã chọn thông qua tài liệu. Điện áp và dòng hiển thị là giá trị yêu cầu. Công suất vẫn chưa xác định.
 - **Function Generator** hiện giá trị yêu cầu và số kênh khả dụng theo profile. Apply trực tiếp cần Run của tab hiện tại đã được xác nhận, phiên thực thi đang chạy có lease thuộc tab và kênh được cấp có hỗ trợ. ACCEPTED ghi nhận lệnh đã được nhận. APPLIED cần xác nhận rõ từ trình điều khiển. Nếu mất phản hồi, ứng dụng giữ định danh thao tác cũ và chặn Apply tiếp theo cho đến khi đối soát hoặc giải phóng ngữ cảnh.
