@@ -3,9 +3,10 @@ import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
 import { createApiClient, ApiError } from '../../src/services/api/client'
-import { createCircuitsApi } from '../../src/services/api/circuits'
+import { callAvailableOperation } from '../../src/services/api/operations'
 import { createStationsApi } from '../../src/services/api/stations'
 import { stationFixture } from '../helpers/station'
+import { projection } from '../application/nativeProjectFixtures'
 
 async function withServer(run: (baseUrl: string) => Promise<void>) {
   const server = createServer(async (request, response) => {
@@ -15,11 +16,11 @@ async function withServer(run: (baseUrl: string) => Promise<void>) {
     if (request.url === '/api/fault') { response.writeHead(503); response.end(JSON.stringify({ code: 'STATION_UNAVAILABLE', message: 'Station offline' })); return }
     if (request.url === '/api/stations') { response.end(JSON.stringify([stationFixture('physical-1','hardware','busy')])); return }
     if (request.url === '/api/malformed/stations') { response.end(JSON.stringify([{ station_id: 'physical-1', mode: 'hardware', state: ['error'] }])); return }
-    if (request.url === '/api/v2/circuits/validate') {
+    if (request.url === '/api/v3/circuits/validate') {
       let body = ''
       for await (const chunk of request) body += chunk
       assert.equal(request.headers['content-type'], 'application/json')
-      assert.equal(JSON.parse(body).schema_version, '1.0')
+      assert.equal(JSON.parse(body).schema_version, '1.3')
       response.writeHead(422)
       response.end(JSON.stringify({ valid: false, code: 'INVALID_CONNECTION', message: 'Unknown module' }))
       return
@@ -56,10 +57,9 @@ test('slow requests time out and caller cancellation is preserved', () => withSe
   await assert.rejects(client.request('/slow', { signal: controller.signal }), (error: unknown) => error instanceof ApiError && error.code === 'REQUEST_CANCELLED')
 }))
 
-test('circuit validation treats structured 422 as a validation result', () => withServer(async (baseUrl) => {
-  const api = createCircuitsApi(createApiClient({ baseUrl }))
-  assert.deepEqual(await api.validate({ schema_version: '1.0', circuit_id: 'draft-1', modules: [], connections: [] }),
-    { valid: false, code: 'INVALID_CONNECTION', message: 'Unknown module' })
+test('canonical circuit validation retains the rejection code and message from the server', () => withServer(async (baseUrl) => {
+  await assert.rejects(callAvailableOperation(createApiClient({ baseUrl }), 'validateVirtualCircuit', { body: projection() }),
+    error => error instanceof ApiError && error.status === 422 && error.code === 'INVALID_CONNECTION' && error.message === 'Unknown module')
 }))
 
 test('station discovery validates wire descriptors and maps hardware busy', () => withServer(async (baseUrl) => {

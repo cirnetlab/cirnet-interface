@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { InstancedMesh, Vector3 } from 'three'
 import { createSceneManager } from '../../src/three/scene/SceneManager'
-import type { CircuitGraph } from '../../src/types/circuit'
+import type { RenderFixture } from '../helpers/renderFixture'
 import { defaultWireVisual } from '../../src/wires/presentation/wireVisual'
 import { wireBaseClearance } from '../../src/wires/routing/wireRouting'
 import { getBreadboardTopology } from '../../src/electrical/connectivity/BreadboardTopology'
@@ -14,13 +14,13 @@ function setup() {
   manager.camera.position.set(0, 12, 0); manager.camera.lookAt(0, 0, 0); manager.camera.updateMatrixWorld()
   return { manager, flush() { const next = callback; callback = null; next?.(0) } }
 }
-const graph: CircuitGraph = { schema_version: '1.0', circuit_id: 'contacts', modules: [{ id: 'BB', type: 'BREADBOARD' }], connections: [] }
+const graph: RenderFixture = { components: [{ id: 'BB', type: 'BREADBOARD' }], wires: [] }
 
 test('real socket instance raycasts resolve exact contact IDs and retain normal body selection', () => {
   const { manager } = setup()
   try {
     for (const [type, endpoint] of [['BREADBOARD', 'terminal:E:12'], ['BREADBOARD_630', 'terminal:J:03'], ['BREADBOARD_100', 'rail:negative:50']]) {
-      manager.syncGraph({ ...graph, modules: [{ id: 'BB', type }] })
+      manager.syncScene([{ id: 'BB', type }], graph.wires)
       const serialized = `BB.contact:${endpoint}`, anchor = manager.endpointPosition(serialized)!
       assert.ok(anchor, serialized)
       const screen = manager.project(anchor)
@@ -38,10 +38,10 @@ test('real socket instance raycasts resolve exact contact IDs and retain normal 
 
 test('board-local wire endpoints and bends follow live move and arbitrary rotation then rollback', () => {
   const { manager, flush } = setup()
-  const wire: CircuitGraph['connections'][number] = { source: 'BB.contact:terminal:A:01', destination: 'BB.contact:terminal:J:03', metadata: { wireVisual: { ...defaultWireVisual(), routeMode: 'FREE', controlPoints: [{ space: 'module', moduleId: 'BB', position: { x: -3.51, y: .36, z: -.455 } }] } } }
-  const g: CircuitGraph = { ...graph, connections: [wire] }
+  const wire: RenderFixture['wires'][number] = { source: 'BB.contact:terminal:A:01', destination: 'BB.contact:terminal:J:03', metadata: { wireVisual: { ...defaultWireVisual(), routeMode: 'FREE', controlPoints: [{ space: 'module', moduleId: 'BB', position: { x: -3.51, y: .36, z: -.455 } }] } } }
+  const g: RenderFixture = { ...graph, wires: [wire] }
   try {
-    manager.syncGraph(g); flush()
+    manager.syncScene(g.components, g.wires); flush()
     const before = manager.wireRoute(wire)!.points.map(p => ({ ...p }))
     manager.previewMove('BB', { x: 1, y: .2, z: 2 }); manager.previewRotation('BB', 37); flush()
     const after = manager.wireRoute(wire)!
@@ -49,15 +49,15 @@ test('board-local wire endpoints and bends follow live move and arbitrary rotati
     assert.notDeepEqual(after.points, before)
     const p = manager.project(manager.endpointPosition(wire.destination)!)
     assert.equal(manager.pickEndpoint(p.x, p.y)?.endpoint, wire.destination)
-    manager.syncGraph(g); assert.deepEqual(manager.wireRoute(wire)!.points, before)
-    assert.equal(g.connections[0].source, wire.source)
+    manager.syncScene(g.components, g.wires); assert.deepEqual(manager.wireRoute(wire)!.points, before)
+    assert.equal(g.wires[0].source, wire.source)
   } finally { manager.dispose() }
 })
 
 test('an occluding component prevents contact picking through its body', () => {
   const { manager } = setup()
   try {
-    manager.syncGraph({ ...graph, modules: [...graph.modules, { id: 'BLOCK', type: 'BOARD', position: { x: 0, y: 1, z: 0 } }] })
+    manager.syncScene([...graph.components, { id: 'BLOCK', type: 'BOARD', position: { x: 0, y: 1, z: 0 } }], graph.wires)
     const point = manager.project(manager.endpointPosition('BB.contact:terminal:A:32')!)
     assert.equal(manager.pickEndpoint(point.x, point.y), null)
   } finally { manager.dispose() }
@@ -65,11 +65,11 @@ test('an occluding component prevents contact picking through its body', () => {
 
 test('cross-board endpoints and support-only board bends update incident routes through live poses', () => {
   const { manager, flush } = setup()
-  const jumper: CircuitGraph['connections'][number] = { source: 'BB.contact:terminal:A:01', destination: 'BB2.contact:terminal:J:03', metadata: { wireVisual: { ...defaultWireVisual(), routeMode: 'FREE', controlPoints: [{ space: 'module', moduleId: 'BB2', position: { x: 1, y: .36, z: 0 } }] } } }
-  const supported: CircuitGraph['connections'][number] = { source: 'S.OUT', destination: 'L.IN', metadata: { wireVisual: { ...defaultWireVisual(), routeMode: 'FREE', controlPoints: [{ space: 'module', moduleId: 'BB2', position: { x: 2, y: .36, z: 1 } }] } } }
-  const g: CircuitGraph = { ...graph, modules: [...graph.modules, { id: 'BB2', type: 'BREADBOARD', position: { x: 0, y: 0, z: 4 } }, { id: 'S', type: 'CLOCK', position: { x: -6, y: 0, z: 4 } }, { id: 'L', type: 'LED', position: { x: 6, y: 0, z: 4 } }], connections: [jumper, supported] }
+  const jumper: RenderFixture['wires'][number] = { source: 'BB.contact:terminal:A:01', destination: 'BB2.contact:terminal:J:03', metadata: { wireVisual: { ...defaultWireVisual(), routeMode: 'FREE', controlPoints: [{ space: 'module', moduleId: 'BB2', position: { x: 1, y: .36, z: 0 } }] } } }
+  const supported: RenderFixture['wires'][number] = { source: 'S.OUT', destination: 'L.IN', metadata: { wireVisual: { ...defaultWireVisual(), routeMode: 'FREE', controlPoints: [{ space: 'module', moduleId: 'BB2', position: { x: 2, y: .36, z: 1 } }] } } }
+  const g: RenderFixture = { ...graph, components: [...graph.components, { id: 'BB2', type: 'BREADBOARD', position: { x: 0, y: 0, z: 4 } }, { id: 'S', type: 'CLOCK', position: { x: -6, y: 0, z: 4 } }, { id: 'L', type: 'LED', position: { x: 6, y: 0, z: 4 } }], wires: [jumper, supported] }
   try {
-    manager.syncGraph(g); flush()
+    manager.syncScene(g.components, g.wires); flush()
     const source = manager.endpointPosition(jumper.source)!.clone(), snapshot = JSON.stringify(g)
     manager.previewMove('BB2', { x: 1, y: .2, z: 6 }); manager.previewRotation('BB2', 37); flush()
     assert.ok(manager.endpointPosition(jumper.source)!.equals(source))
@@ -84,9 +84,9 @@ test('cross-board endpoints and support-only board bends update incident routes 
 
 test('oblique segment picks project back to the exact clicked CSS position', () => {
   const { manager } = setup()
-  const wire: CircuitGraph['connections'][number] = { source: 'A.OUT', destination: 'B.IN', metadata: { wireVisual: { ...defaultWireVisual(), routeMode: 'FREE', controlPoints: [{ space: 'world', position: { x: -2, y: .5, z: -4 } }, { space: 'world', position: { x: 2, y: .5, z: 4 } }] } } }
+  const wire: RenderFixture['wires'][number] = { source: 'A.OUT', destination: 'B.IN', metadata: { wireVisual: { ...defaultWireVisual(), routeMode: 'FREE', controlPoints: [{ space: 'world', position: { x: -2, y: .5, z: -4 } }, { space: 'world', position: { x: 2, y: .5, z: 4 } }] } } }
   try {
-    manager.syncGraph({ ...graph, modules: [{ id: 'A', type: 'CLOCK', position: { x: -5, y: 0, z: -4 } }, { id: 'B', type: 'LED', position: { x: 5, y: 0, z: 4 } }], connections: [wire] })
+    manager.syncScene([{ id: 'A', type: 'CLOCK', position: { x: -5, y: 0, z: -4 } }, { id: 'B', type: 'LED', position: { x: 5, y: 0, z: 4 } }], [wire])
     manager.highlight(null, wire); manager.camera.position.set(0, 7, 10); manager.camera.lookAt(0, 0, 0)
     const a = manager.project(new Vector3(-2, .5, -4)), b = manager.project(new Vector3(2, .5, 4))
     const x = (a.x + b.x) / 2, y = (a.y + b.y) / 2

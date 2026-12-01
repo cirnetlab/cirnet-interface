@@ -1,6 +1,6 @@
 import {contactOccupied,solveFlexibleMount,supportsFlexiblePlacement,type FlexibleSolution} from '../../electrical/mounting/flexibleGeometry'
 import {getBreadboardContact} from '../../electrical/connectivity/BreadboardTopology'
-import type {CircuitModule,FlexibleMount} from '../../types/circuit'
+import type {ComponentPose,FlexibleMount} from '../../types/circuit'
 
 /** Pure draft state. Only choose's successful second anchor may become a command. */
 export class FlexiblePlacementController {
@@ -9,13 +9,13 @@ export class FlexiblePlacementController {
  reason='';solution:FlexibleSolution|null=null
  arm(type:string,epoch:number){this.cancel();if(supportsFlexiblePlacement(type)){this.type=type;this.epoch=epoch;this.phase='choose-first-pin'}}
  cancel(){this.phase='idle';this.first=null;this.solution=null;this.reason=''}
- hover(boardId:string,contactId:string,modules:CircuitModule[]){
+ hover(boardId:string,contactId:string,modules:ComponentPose[]){
   if(!this.first)return null
   if(boardId!==this.first.boardId){this.reason='Choose the second hole on the same breadboard.';this.solution=null;return null}
   const result=solveFlexibleMount(this.type,boardId,this.first.contactId,contactId,modules,{previous:this.solution?.mount??undefined})
   this.solution=result;this.reason=contactId===this.first.contactId?'Choose the second hole (distinct from pin A / +).':result.reason;return result
  }
- choose(boardId:string,contactId:string,modules:CircuitModule[]):FlexibleMount|null{
+ choose(boardId:string,contactId:string,modules:ComponentPose[]):FlexibleMount|null{
   if(this.phase==='idle')return null
   const board=modules.find(m=>m.id===boardId)
   if(!board||!getBreadboardContact(board.type,contactId)){this.reason='Choose an existing breadboard hole.';return null}

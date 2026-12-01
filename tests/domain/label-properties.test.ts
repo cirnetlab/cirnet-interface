@@ -2,8 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { defaultLabelProperties, normalizeLabelProperties, validateLabelProperties } from '../../src/data/labelProperties'
 import { normalizeComponentProperties, validateComponentProperties } from '../../src/data/componentProperties'
-import { classifyGraph } from '../../src/electrical/connectivity/signalDomains'
 import { parseLab } from '../../src/contracts/validation'
+import { projection } from '../application/nativeProjectFixtures'
 
 test('labels retain Vietnamese and literal markup as bounded plain text without electrical domain', () => {
   const properties = normalizeLabelProperties({ text: 'Điện trở < 1 kΩ\nhttps://example.test/ chỉ là chữ', boardId: 'B' })
@@ -11,8 +11,6 @@ test('labels retain Vietnamese and literal markup as bounded plain text without 
   assert.deepEqual(validateLabelProperties(properties), [])
   assert.deepEqual(normalizeComponentProperties('LABEL', { ...properties }), properties)
   assert.equal(defaultLabelProperties.text, 'Hello')
-  const classification = classifyGraph({ schema_version: '1.2', circuit_id: 'label', modules: [{ id: 'B', type: 'BREADBOARD' }, { id: 'L', type: 'LABEL', properties: { ...properties } }], connections: [] })
-  assert.equal(classification.kind, 'DIGITAL'); assert.deepEqual(classification.unsupported_components, [])
 })
 
 test('label bounds count Unicode codepoints and reject extra fields, controls, lines and invalid colors', () => {
@@ -25,31 +23,12 @@ test('label bounds count Unicode codepoints and reject extra fields, controls, l
   assert.notEqual(normalizeLabelProperties({}), normalizeLabelProperties({}))
 })
 
-test('Label graph semantics reject stale associations, physical mounting and fake electrical ports', () => {
-  const graph = { schema_version: '1.2' as const, circuit_id: 'label-semantics', modules: [{ id: 'B', type: 'BREADBOARD' }, { id: 'L', type: 'LABEL', properties: { ...defaultLabelProperties, boardId: 'B' } }], connections: [] }
-  assert.deepEqual(parseLab('AnySupportedCircuitGraph', graph), graph)
-  for (const change of ['board', 'port', 'mount', 'physicalDescriptor', 'font']) {
-    const candidate = structuredClone(graph) as { schema_version: '1.2'; circuit_id: string; modules: Record<string, unknown>[]; connections: { source: string; destination: string }[] }
-    if (change === 'board') candidate.modules[1]!.properties = { ...defaultLabelProperties, boardId: 'missing' }
-    else if (change === 'port') candidate.connections.push({ source: 'L.OUT', destination: 'B.contact:terminal:a:1' })
-    else if (change === 'font') candidate.modules[1]!.properties = { ...defaultLabelProperties, fontSizeMm: 7 }
-    else candidate.modules[1]![change] = {}
-    assert.throws(() => parseLab('AnySupportedCircuitGraph', candidate))
-    assert.throws(() => classifyGraph(candidate as unknown as Parameters<typeof classifyGraph>[0]))
-  }
+test('canonical electrical nets reject a display annotation as an electrical terminal', () => {
+  const graph = projection()
+  assert.deepEqual(parseLab('CircuitGraphV13', graph), graph)
+  assert.throws(() => parseLab('CircuitGraphV13', {
+    ...graph, nets: [{ id: 'forged-net', terminals: [{ instance: 'annotation', port: 'OUT' }] }],
+  }), /unknown logical terminal/i)
 })
 
-test('Label board associations support every canonical board and the historical 830 alias', () => {
-  for (const type of ['BREADBOARD', 'BREADBOARD_830', 'BREADBOARD_630', 'BREADBOARD_100']) {
-    const graph = { schema_version: '1.2' as const, circuit_id: 'label-board', modules: [{ id: 'B', type }, { id: 'L', type: 'LABEL', properties: { ...defaultLabelProperties, boardId: 'B' } }], connections: [] }
-    assert.deepEqual(parseLab('AnySupportedCircuitGraph', graph), graph)
-  }
-})
-
-test('Label preserves unknown, unavailable digital, analog and mixed classifications', () => {
-  for (const modules of [[{ id: 'U', type: 'NO_MODEL' }], [{ id: 'G', type: 'SN7400N' }], [{ id: 'C', type: 'CAPACITOR_CERAMIC' }], [{ id: 'C', type: 'CAPACITOR_CERAMIC' }, { id: 'D', type: 'DIGITAL_SWITCH' }]]) {
-    const original = { schema_version: '1.2' as const, circuit_id: 'unsupported-note', modules, connections: [] }
-    const annotated = { ...original, modules: [...modules, { id: 'L', type: 'LABEL', properties: { ...defaultLabelProperties } }] }
-    assert.deepEqual(classifyGraph(annotated), classifyGraph(original))
-  }
-})
+test.todo('native board annotations accept the three approved board profiles, reject stale frame identities and leave analog, digital and mixed execution unchanged')

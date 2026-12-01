@@ -3,7 +3,8 @@ import assert from 'node:assert/strict'
 import { createPinia, setActivePinia } from 'pinia'
 import { nextTick } from 'vue'
 import { useWorkspaceStore } from '../../src/stores/workbench/workspace'
-import { useCircuitStore } from '../../src/stores/documents/circuit'
+import { useNativeWorkbench } from '../../src/composables/workbench/useNativeWorkbench'
+import { projection } from '../application/nativeProjectFixtures'
 import { dispatch, loadSfc, mountSfc } from '../helpers/vueSfc'
 
 test('camera zoom readback cannot cancel Area, clamp measured zoom, or issue a zoom command', () => {
@@ -57,7 +58,8 @@ test('pending zoom button intents accumulate without readback and retire without
 
 test('zoom button enabled-state tolerates floating point noise at dynamic limits without rounding readback', async () => {
   const pinia = createPinia(); setActivePinia(pinia)
-  const workspace = useWorkspaceStore(), view = mountSfc(await loadSfc('components/workbench/execution/SimulationStatusBar.vue'), pinia)
+  const workspace = useWorkspaceStore(), view = mountSfc(await loadSfc('components/workbench/execution/SimulationStatusBar.vue'), pinia,
+    { viewport: { fit() {}, zoomIn() {}, zoomOut() {}, focus() {}, hasContent: true } })
   try {
     const maximum = 900, minimumNoise = 50 + 1e-13, maximumNoise = maximum - 1e-13
     assert.notEqual(maximumNoise, maximum, 'the probe must retain a representable rounding difference')
@@ -80,17 +82,19 @@ test('zoom button enabled-state tolerates floating point noise at dynamic limits
 
 test('status bar +/- stays within 50 to 1000, rounds only display and keeps circuit history untouched', async () => {
   const pinia = createPinia(); setActivePinia(pinia)
-  const workspace = useWorkspaceStore(), circuit = useCircuitStore()
-  circuit.createDraft(); circuit.placeModule('BREADBOARD', { x: 0, y: 0, z: 0 }); circuit.past = []
-  const graph = circuit.snapshot(), view = mountSfc(await loadSfc('components/workbench/execution/SimulationStatusBar.vue'), pinia)
+  const workspace = useWorkspaceStore(), native = useNativeWorkbench()
+  const graph = projection()
+  native.selectSavedCircuit({ documentId: 'd', revision: 1, graph })
+  let edits = 0
+  native.setSchematic('drawing', { kind: 'schematic', sheets: [], symbols: [], points: [], wires: [] }, () => { edits++ })
+  const update = (value: number) => workspace.setReportedZoom(
+    Math.min(workspace.maxZoom, Math.max(workspace.minZoom, value)), workspace.minZoom, workspace.maxZoom)
+  let fits = 0
+  const view = mountSfc(await loadSfc('components/workbench/execution/SimulationStatusBar.vue'), pinia, { viewport: {
+    fit: () => { fits++ }, zoomIn: () => update(workspace.zoom + 10), zoomOut: () => update(workspace.zoom - 10),
+    focus() {}, hasContent: true,
+  } })
   try {
-    // The production camera bridge acknowledges intents and publishes the actual pose.
-    const stop = workspace.$onAction(({ name, after }) => {
-      if (name === 'setZoom') after(() => {
-        workspace.setReportedZoom(workspace.requestedZoom, workspace.minZoom, workspace.maxZoom)
-        workspace.acknowledgeZoomRequest(workspace.zoomRequest)
-      })
-    })
     for (let i = 0; i < 90; i++) dispatch(view.find('button', 'aria-label', 'Zoom In'), 'onClick')
     await nextTick()
     assert.equal(workspace.zoom, 1000)
@@ -101,7 +105,7 @@ test('status bar +/- stays within 50 to 1000, rounds only display and keeps circ
     assert.equal(workspace.zoom, 50)
     assert.equal(view.find('button', 'aria-label', 'Zoom Out').props.disabled, true)
     dispatch(view.find('button', 'aria-label', 'Zoom To View Entire Circuit'), 'onClick')
-    assert.equal(workspace.zoom, 50); assert.equal(workspace.fitRequest, 1)
+    assert.equal(workspace.zoom, 50); assert.equal(fits, 1)
     workspace.setReportedZoom(987.125, 50, 1442.125)
     await nextTick()
     assert.equal(view.find('output', 'aria-label', 'Workspace magnification').text, '987.13%')
@@ -119,7 +123,7 @@ test('status bar +/- stays within 50 to 1000, rounds only display and keeps circ
     assert.equal(view.find('button', 'aria-label', 'Zoom In').props.disabled, true)
     dispatch(view.find('button', 'aria-label', 'Zoom Out'), 'onClick')
     assert.equal(workspace.zoom, 1000, 'an explicit command returns to the hard range')
-    stop()
-    assert.equal(circuit.snapshot(), graph); assert.equal(circuit.past.length, 0)
+    assert.deepEqual(native.savedCircuit.value, { documentId: 'd', revision: 1, graph })
+    assert.equal(edits, 0)
   } finally { view.app.unmount() }
 })

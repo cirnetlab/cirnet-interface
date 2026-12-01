@@ -1,10 +1,9 @@
 <script setup lang="ts">
-import { computed, nextTick } from 'vue'
+import { computed } from 'vue'
 import { ribbonGroups, iconUrl } from '../../../data/ribbon'
 import type { RibbonTab } from '../../../config/workbenchChrome'
-import { useCircuitStore } from '../../../stores/documents/circuit'
 import { useUiStore } from '../../../stores/workbench/ui'
-import { useWorkspaceStore } from '../../../stores/workbench/workspace'
+import type NativeProjectPanel from '../execution/NativeProjectPanel.vue'
 import type { FileCommand, FileMenuItem } from './fileCommands'
 import { focusWorkbenchEditor } from './workspaceCommands'
 import WorkbenchIcon from './WorkbenchIcon.vue'
@@ -20,11 +19,10 @@ interface Command {
 }
 interface Group { label: string; actions: Command[] }
 
-const props = defineProps<{ tab: Exclude<RibbonTab, 'component' | 'run'>; fileItems: readonly FileMenuItem[] }>()
+const props = defineProps<{ tab: Exclude<RibbonTab, 'component' | 'run'>; fileItems: readonly FileMenuItem[];
+  nativePanel?: InstanceType<typeof NativeProjectPanel> }>()
 const emit = defineEmits<{ fileCommand: [id: FileCommand] }>()
 const ui = useUiStore()
-const workspace = useWorkspaceStore()
-const circuit = useCircuitStore()
 const fileIcons: Record<FileCommand, string> = {
   new: 'new', open: 'open', save: 'save', saveAs: 'save', import: 'import', export: 'export',
   history: 'history', assignment: 'assignment',
@@ -36,15 +34,14 @@ function fromFile(ids: FileCommand[]) {
   }))
 }
 function open3D() {
-  ui.selectEditor('3d')
-  void nextTick(() => workspace.fitEntireCircuit())
+  props.nativePanel?.viewport?.fit()
 }
 const groups = computed<Group[]>(() => {
   switch (props.tab) {
     case 'file':
       return [
         { label: 'Project', actions: fromFile(['new', 'open', 'save', 'saveAs']) },
-        { label: 'Circuit JSON', actions: fromFile(['import', 'export']) },
+        { label: 'Exchange and Restore', actions: fromFile(['import', 'export']) },
         { label: 'Lab records', actions: fromFile(['history', 'assignment']) },
       ]
     case 'view':
@@ -52,7 +49,7 @@ const groups = computed<Group[]>(() => {
         { label: 'Editor', actions: [
           { label: 'Show 3D Simulation', icon: 'view-3d', pressed: ui.activeEditor === '3d', run: () => ui.selectEditor('3d') },
           { label: 'Show Schematic', icon: 'schematic', pressed: ui.activeEditor === 'schematic', run: () => ui.selectEditor('schematic') },
-          { label: 'Fit 3D circuit', icon: 'reset', disabled: !circuit.graph?.modules.length, run: open3D },
+          { label: 'Fit 3D circuit', icon: 'reset', disabled: !props.nativePanel?.viewport?.hasContent, run: open3D },
         ] },
         { label: 'Layout', actions: [
           { label: 'Toggle Project Explorer', icon: 'explorer', pressed: ui.explorerOpen, run: () => ui.toggleExplorer() },
@@ -71,6 +68,7 @@ const groups = computed<Group[]>(() => {
           { label: 'Project Manager', icon: 'open', run: () => ui.openWindow('projects') },
           { label: 'Experiment history', icon: 'history', run: () => ui.openWindow('history') },
           { label: 'Assignments', icon: 'assignment', run: () => ui.openWindow('assignments') },
+          { label: 'Memory image', icon: 'chip', run: () => ui.openWindow('hex-editor') },
         ] },
         { label: 'Instruments', actions: [
           { label: 'Open Power Supply window', icon: 'power-supply', asset: iconUrl('power_supply_upright'), run: () => ui.openWindow('power-supply') },

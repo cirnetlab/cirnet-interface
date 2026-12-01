@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { ExperimentRecord } from '@cirnet/contracts/dto'
 import { decodeDigitalCapture } from '../../src/services/captures/digital'
-import { expectEventConnection, fileCommand, selectRun } from '../helpers/workbench-ui'
+import { expectEventConnection, selectRun } from '../helpers/workbench-ui'
 
 const source = process.env.CIRNET_E2E_NATIVE_PROJECTION_FILE
 const nativeToken = process.env.CIRNET_E2E_NATIVE_PROJECT_TOKEN
@@ -21,15 +21,14 @@ test('runs a native AND projection and displays persisted digital evidence', asy
   await expect(page.getByRole('button', { name: 'Sign out', exact: true })).toBeVisible()
   await page.getByRole('button', { name: 'Close account', exact: true }).click()
   await expectEventConnection(page)
-  await fileCommand(page, 'Open Project')
+  await page.getByRole('button', { name: 'Remote projects', exact: true }).click()
   const projects = page.getByRole('region', { name: 'Project Manager', exact: true })
   await projects.getByLabel('New project name', { exact: true }).fill('Native digital ' + randomUUID())
   await projects.getByRole('button', { name: 'Create project', exact: true }).click()
   await expect(projects.getByRole('button', { name: 'Update project', exact: true })).toBeEnabled()
 
-  const runToolbar = await selectRun(page)
-  await runToolbar.getByRole('button', { name: 'Virtual Digital', exact: true }).click()
-  const dialog = page.getByRole('dialog', { name: 'Virtual Digital', exact: true })
+  const workbench = page.getByRole('region', { name: 'Native project', exact: true })
+  await page.getByRole('button', { name: 'Close Project Manager', exact: true }).click()
   let nativeSchematicSha256: string | undefined
   if (nativeToken) {
     const fixture = join(import.meta.dirname, 'fixtures', 'native-and')
@@ -37,12 +36,11 @@ test('runs a native AND projection and displays persisted digital evidence', asy
       readFile(join(fixture, 'lab-library.cirlib'), 'utf8'),
       readFile(join(fixture, 'schematic.cirsch'), 'utf8'),
     ])
-    await dialog.getByText('Edit a native project', { exact: true }).click()
-    await dialog.getByLabel('Project helper token').fill(nativeToken)
-    await dialog.getByLabel('Native project ID').fill('native-and')
-    await dialog.getByLabel('Native project name').fill('Native engineering AND')
-    await dialog.getByRole('button', { name: 'Create native project' }).click()
-    await dialog.getByText('Register native resources', { exact: true }).click()
+    await workbench.getByLabel('Project helper token').fill(nativeToken)
+    await workbench.getByLabel('Native project ID').fill('native-and')
+    await workbench.getByLabel('Native project name').fill('Native engineering AND')
+    await workbench.getByRole('button', { name: 'Create native project' }).click()
+    await workbench.getByText('Register native resources', { exact: true }).click()
     const free = { id: 'free', transform: { translation_mm: [0.125, 2, 3], rotation_xyzw: [0, 0, 0, 1], scale: [1, 1, 1] } }
     const frame = { ...free, id: 'frame', transform: { ...free.transform, translation_mm: [40, 0, 0] } }
     const child = { ...free, id: 'child', parent: frame.id }
@@ -52,7 +50,7 @@ test('runs a native AND projection and displays persisted digital evidence', asy
       payload: { assembly: { name: 'Assembly fixture', instances: [free, frame, child] } },
     }
     const memorySchematic = { ...JSON.parse(schematic), id: 'memory-schematic' }
-    await dialog.getByLabel('Document entries and contents (JSON)').fill(JSON.stringify([
+    await workbench.getByLabel('Document entries and contents (JSON)').fill(JSON.stringify([
       {
         entry: { id: 'lab-library', kind: 'library', schema_version: 'cirnet-library-1.1', path: 'lab-library.cirlib', links: [] },
         contents: library,
@@ -72,41 +70,41 @@ test('runs a native AND projection and displays persisted digital evidence', asy
         contents: JSON.stringify(memorySchematic),
       },
     ]))
-    await dialog.getByRole('button', { name: 'Register documents' }).click()
-    await expect(dialog.getByRole('status')).toHaveText('Native documents registered.')
+    await workbench.getByRole('button', { name: 'Register documents' }).click()
+    await expect(workbench.getByRole('status')).toHaveText('Native documents registered.')
     const localResponse = (action: string) => page.waitForResponse(response =>
       new URL(response.url()).port === '18173' && response.request().method() === 'POST' &&
       response.request().postDataJSON().action === action)
-    await dialog.getByLabel('Native document', { exact: true }).selectOption('memory-schematic')
-    await dialog.getByText('Memory initialization', { exact: true }).click()
-    await dialog.getByRole('combobox', { name: 'Memory instance' }).selectOption('G')
-    const hex = dialog.getByLabel('Hex bytes (1–256)')
+    await workbench.getByLabel('Native document', { exact: true }).selectOption('memory-schematic')
+    await workbench.getByText('Memory initialization', { exact: true }).click()
+    await workbench.getByRole('combobox', { name: 'Memory instance' }).selectOption('G')
+    const hex = workbench.getByLabel('Hex bytes (1–256)')
     await hex.fill('00 FG')
-    await dialog.getByRole('button', { name: 'Apply hex bytes' }).click()
-    await expect(dialog.getByRole('alert')).toContainText('two-digit hex bytes')
+    await workbench.getByRole('button', { name: 'Apply hex bytes' }).click()
+    await expect(workbench.getByRole('alert')).toContainText('two-digit hex bytes')
     await hex.fill('00 0F FF')
-    await dialog.getByRole('button', { name: 'Apply hex bytes' }).click()
-    await expect(dialog.getByRole('status')).toHaveText('Native memory image saved.')
-    const memoryBytes = await dialog.getByLabel('Native document contents', { exact: true }).inputValue()
+    await workbench.getByRole('button', { name: 'Apply hex bytes' }).click()
+    await expect(workbench.getByRole('status')).toHaveText('Native memory image saved.')
+    const memoryBytes = await workbench.getByLabel('Native document contents', { exact: true }).inputValue()
     const memoryProjection = localResponse('project')
-    await dialog.getByRole('button', { name: 'Generate CircuitGraph 1.3' }).click()
+    await workbench.getByRole('button', { name: 'Generate CircuitGraph 1.3' }).click()
     const memoryGraph = JSON.parse((await (await memoryProjection).json()).graph)
     expect(memoryGraph.memory).toEqual([{ instance: 'G', slot: 'memory', word_bits: 8, depth: 3, words: ['0', 'f', 'ff'] }])
     const openedDocument = localResponse('read')
-    await dialog.getByLabel('Native document', { exact: true }).selectOption('schematic')
-    const editor = dialog.getByLabel('Native document contents', { exact: true })
+    await workbench.getByLabel('Native document', { exact: true }).selectOption('schematic')
+    const editor = workbench.getByLabel('Native document contents', { exact: true })
     await expect(editor).toHaveValue(schematic)
     const edited = JSON.parse(schematic)
     edited.payload.schematic.sheets[0].name = 'AND timing verification'
     const bytes = JSON.stringify(edited)
     await editor.fill(bytes)
-    await dialog.getByRole('button', { name: 'Save native document' }).click()
-    await expect(dialog.getByRole('status')).toHaveText('Native document saved.')
+    await workbench.getByRole('button', { name: 'Save native document' }).click()
+    await expect(workbench.getByRole('status')).toHaveText('Native document saved.')
     const stale = await (await openedDocument).json()
-    const graphical = dialog.getByRole('region', { name: 'Native schematic' })
+    const graphical = workbench.getByRole('region', { name: 'Native schematic' })
     await graphical.getByRole('button', { name: 'G (placement)', exact: true }).click()
     await graphical.getByRole('button', { name: 'Move down' }).click()
-    await expect(dialog.getByRole('status')).toHaveText('Native graphical edit saved.')
+    await expect(workbench.getByRole('status')).toHaveText('Native graphical edit saved.')
     const movedBytes = await editor.inputValue()
     const moved = JSON.parse(movedBytes)
     expect(moved.payload.schematic.instances.find((part: { id: string }) => part.id === 'G').units[0].position_nm)
@@ -115,9 +113,9 @@ test('runs a native AND projection and displays persisted digital evidence', asy
     expect(gatePins(moved).map((point: { position_nm: number[] }) => point.position_nm))
       .toEqual(gatePins(edited).map((point: { position_nm: number[] }) => [point.position_nm[0], point.position_nm[1] + 1000]))
     expect(moved.payload.schematic.nets).toEqual(edited.payload.schematic.nets)
-    await dialog.getByRole('button', { name: 'Undo native edit' }).click()
+    await workbench.getByRole('button', { name: 'Undo native edit' }).click()
     await expect(editor).toHaveValue(bytes)
-    await dialog.getByRole('button', { name: 'Redo native edit' }).click()
+    await workbench.getByRole('button', { name: 'Redo native edit' }).click()
     await expect(editor).toHaveValue(movedBytes)
     await graphical.getByRole('button', { name: 'Read linked component variants' }).click()
     await graphical.getByLabel('Native component variant').selectOption({ label: 'source · r1 · logical (Virtual Digital fixture)' })
@@ -125,30 +123,30 @@ test('runs a native AND projection and displays persisted digital evidence', asy
     await graphical.getByLabel('Symbol X (nm)').fill('1500')
     await graphical.getByLabel('Symbol Y (nm)').fill('5000')
     await graphical.getByRole('button', { name: 'Place on sheet' }).click()
-    await expect(dialog.getByRole('status')).toHaveText('Native graphical edit saved.')
+    await expect(workbench.getByRole('status')).toHaveText('Native graphical edit saved.')
     const withSource = JSON.parse(await editor.inputValue()).payload.schematic
     expect(withSource.instances.at(-1)).toMatchObject({ reference: 'SW3', component: { component: 'source', revision: 'r1', variant: 'logical' } })
     expect(withSource.points.at(-1)).toMatchObject({ pin: { symbol_pin: 'q', logical_pin: 'q' } })
     await graphical.getByRole('button', { name: 'SW3 (unit-0)' }).click()
     await graphical.getByRole('button', { name: 'Delete component' }).click()
-    await expect(dialog.getByRole('status')).toHaveText('Native graphical edit saved.')
+    await expect(workbench.getByRole('status')).toHaveText('Native graphical edit saved.')
     await expect(editor).toHaveValue(movedBytes)
     await graphical.getByLabel('Start point').selectOption('G-left')
     await graphical.getByLabel('End point').selectOption('CLK-tick')
     await graphical.getByRole('button', { name: 'Connect points' }).click()
-    await expect(dialog.getByRole('alert')).toContainText('different authored signal domains')
+    await expect(workbench.getByRole('alert')).toContainText('different authored signal domains')
     await expect(editor).toHaveValue(movedBytes)
     await graphical.getByLabel('End point').selectOption('G-right')
     await graphical.getByRole('button', { name: 'Connect points' }).click()
-    await expect(dialog.getByRole('status')).toHaveText('Native graphical edit saved.')
+    await expect(workbench.getByRole('status')).toHaveText('Native graphical edit saved.')
     const merged = JSON.parse(await editor.inputValue()).payload.schematic
     expect(merged.nets.find((net: { id: string }) => net.id === 'right')).toBeUndefined()
     expect(merged.nets.find((net: { id: string }) => net.id === 'left').points).toEqual(['G-left', 'SW1-q', 'SW2-q', 'G-right'])
-    await dialog.getByRole('button', { name: 'Undo native edit' }).click()
+    await workbench.getByRole('button', { name: 'Undo native edit' }).click()
     await expect(editor).toHaveValue(movedBytes)
     await graphical.getByLabel('End point').selectOption('SW1-q')
     await graphical.getByRole('button', { name: 'Connect points' }).click()
-    await expect(dialog.getByRole('status')).toHaveText('Native graphical edit saved.')
+    await expect(workbench.getByRole('status')).toHaveText('Native graphical edit saved.')
     const wiredBytes = await editor.inputValue()
     const wired = JSON.parse(wiredBytes)
     expect(wired.payload.schematic.wires).toEqual([expect.objectContaining({ start: 'G-left', end: 'SW1-q', net: 'left' })])
@@ -161,14 +159,14 @@ test('runs a native AND projection and displays persisted digital evidence', asy
     })
     expect(staleSave.status()).toBe(409)
 
-    await dialog.getByLabel('Native document', { exact: true }).selectOption('assembly')
-    const assemblyEditor = dialog.getByRole('region', { name: 'Native 3D assembly' })
+    await workbench.getByLabel('Native document', { exact: true }).selectOption('assembly')
+    const assemblyEditor = workbench.getByRole('region', { name: 'Native 3D assembly' })
     await expect(assemblyEditor.getByLabel('Assembly placement origins')).toBeVisible()
     await assemblyEditor.getByLabel('Assembly placement', { exact: true }).selectOption('child')
     await expect(assemblyEditor.getByRole('button', { name: '+X', exact: true })).toBeDisabled()
     await assemblyEditor.getByLabel('Assembly placement', { exact: true }).selectOption('free')
     await assemblyEditor.getByRole('button', { name: '+X', exact: true }).click()
-    await expect(dialog.getByRole('status')).toHaveText('Native graphical edit saved.')
+    await expect(workbench.getByRole('status')).toHaveText('Native graphical edit saved.')
     const assemblyBytes = await editor.inputValue()
     expect(JSON.parse(assemblyBytes).payload.assembly.instances).toEqual([
       { ...free, transform: { ...free.transform, translation_mm: [1.125, 2, 3] } }, frame, child,
@@ -181,21 +179,21 @@ test('runs a native AND projection and displays persisted digital evidence', asy
       ...assembly, id: 'electrical',
       payload: { assembly: { name: 'Wired placement', instances: [placed('source', 'SW1'), placed('gate', 'G')] } },
     }
-    await dialog.getByLabel('Document entries and contents (JSON)').fill(JSON.stringify([{
+    await workbench.getByLabel('Document entries and contents (JSON)').fill(JSON.stringify([{
       entry: { id: 'electrical', kind: 'assembly', schema_version: 'cirnet-assembly-1.1',
         path: 'electrical.cir3d', links: [{ relationship: 'reference', target: 'memory-schematic' }] },
       contents: JSON.stringify(electrical),
     }]))
-    await dialog.getByRole('button', { name: 'Register documents' }).click()
-    await expect(dialog.getByRole('status')).toHaveText('Native documents registered.')
-    await dialog.getByLabel('Native document', { exact: true }).selectOption('electrical')
-    await dialog.getByText('Assembly wiring', { exact: true }).click()
-    await dialog.getByRole('combobox', { name: 'Wiring schematic' }).selectOption('memory-schematic')
-    await dialog.getByRole('button', { name: 'Read assembly endpoints' }).click()
-    await dialog.getByRole('combobox', { name: 'Wire start' }).selectOption({ label: 'source · q' })
-    await dialog.getByRole('combobox', { name: 'Wire end' }).selectOption({ label: 'gate · left' })
-    await dialog.getByRole('button', { name: 'Connect assembly endpoints' }).click()
-    await expect(dialog.getByRole('status')).toHaveText('Native assembly link saved.')
+    await workbench.getByRole('button', { name: 'Register documents' }).click()
+    await expect(workbench.getByRole('status')).toHaveText('Native documents registered.')
+    await workbench.getByLabel('Native document', { exact: true }).selectOption('electrical')
+    await workbench.getByText('Assembly wiring', { exact: true }).click()
+    await workbench.getByRole('combobox', { name: 'Wiring schematic' }).selectOption('memory-schematic')
+    await workbench.getByRole('button', { name: 'Read assembly endpoints' }).click()
+    await workbench.getByRole('combobox', { name: 'Wire start' }).selectOption({ label: 'source · q' })
+    await workbench.getByRole('combobox', { name: 'Wire end' }).selectOption({ label: 'gate · left' })
+    await workbench.getByRole('button', { name: 'Connect assembly endpoints' }).click()
+    await expect(workbench.getByRole('status')).toHaveText('Native assembly link saved.')
     const wiredAssembly = await editor.inputValue()
     expect(JSON.parse(wiredAssembly).payload.assembly.extensions['cirnet.physical-links.v1']).toEqual([
       expect.objectContaining({
@@ -203,30 +201,46 @@ test('runs a native AND projection and displays persisted digital evidence', asy
         end: { kind: 'port', instance: 'gate', port: 'left' },
       }),
     ])
-    await dialog.getByRole('button', { name: 'Close native project' }).click()
-    await dialog.getByLabel('Project helper token').fill(nativeToken)
-    await dialog.getByRole('button', { name: 'Open native project' }).click()
-    await dialog.getByLabel('Native document', { exact: true }).selectOption('memory-schematic')
-    await dialog.getByText('Memory initialization', { exact: true }).click()
-    await dialog.getByRole('combobox', { name: 'Memory instance' }).selectOption('G')
+    await workbench.getByRole('button', { name: 'Close native project' }).click()
+    await workbench.getByLabel('Project helper token').fill(nativeToken)
+    await workbench.getByRole('button', { name: 'Open native project' }).click()
+    await workbench.getByLabel('Native document', { exact: true }).selectOption('memory-schematic')
+    await workbench.getByText('Memory initialization', { exact: true }).click()
+    await workbench.getByRole('combobox', { name: 'Memory instance' }).selectOption('G')
     await expect(hex).toHaveValue('00 0F FF')
-    await dialog.getByLabel('Native document', { exact: true }).selectOption('assembly')
+    await workbench.getByLabel('Native document', { exact: true }).selectOption('assembly')
     await expect(editor).toHaveValue(assemblyBytes)
-    await dialog.getByLabel('Native document', { exact: true }).selectOption('electrical')
+    await workbench.getByLabel('Native document', { exact: true }).selectOption('electrical')
     await expect(editor).toHaveValue(wiredAssembly)
-    await dialog.getByLabel('Native document', { exact: true }).selectOption('schematic')
+    await workbench.getByLabel('Native document', { exact: true }).selectOption('schematic')
     await expect(editor).toHaveValue(wiredBytes)
     const projection = localResponse('project')
-    await dialog.getByRole('button', { name: 'Generate CircuitGraph 1.3' }).click()
-    await expect(dialog.getByRole('status')).toHaveText('Projection ready for validation and saving.')
+    await workbench.getByRole('button', { name: 'Generate CircuitGraph 1.3' }).click()
+    await expect(workbench.getByRole('status')).toHaveText('Projection ready for validation and saving.')
     const { graph } = await (await projection).json()
-    await dialog.getByLabel('Apply CircuitGraph to the native schematic').setInputFiles({
+    await workbench.getByLabel('Apply CircuitGraph to the native schematic').setInputFiles({
       name: 'projection.json', mimeType: 'application/json', buffer: Buffer.from(graph),
     })
-    await expect(dialog.getByRole('status')).toHaveText('Schematic updated from the projection.')
+    await expect(workbench.getByRole('status')).toHaveText('Schematic updated from the projection.')
     nativeSchematicSha256 = createHash('sha256').update(await editor.inputValue()).digest('hex')
-    await dialog.getByRole('button', { name: 'Generate CircuitGraph 1.3' }).click()
-    await expect(dialog.getByRole('status')).toHaveText('Projection ready for validation and saving.')
+    await workbench.getByRole('button', { name: 'Generate CircuitGraph 1.3' }).click()
+    await expect(workbench.getByRole('status')).toHaveText('Projection ready for validation and saving.')
+    await workbench.getByText('Native project package', { exact: true }).click()
+    await workbench.getByRole('button', { name: 'Export .cirpkg' }).click()
+    await expect(workbench.getByRole('status')).toContainText('Exported')
+    await workbench.getByRole('button', { name: 'Verify .cirpkg' }).click()
+    await expect(workbench.getByRole('status')).toContainText('Verified')
+    const restored = localResponse('restore_package')
+    await workbench.getByRole('button', { name: 'Restore to new folder' }).click()
+    await expect(workbench.getByRole('status')).toContainText('Restored')
+    const { directory } = await (await restored).json()
+    expect(await readFile(join(directory, 'assembly.cir3d'), 'utf8')).toBe(assemblyBytes)
+  }
+  const runToolbar = await selectRun(page)
+  await runToolbar.getByRole('button', { name: 'Virtual Digital', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: 'Virtual Digital', exact: true })
+  if (nativeToken) {
+    await dialog.getByRole('button', { name: 'Use open native project' }).click()
     const previewButton = dialog.getByRole('button', { name: 'Preview projected circuit' })
     if (await previewButton.isVisible()) {
       const previewed = page.waitForResponse(response =>
@@ -237,16 +251,6 @@ test('runs a native AND projection and displays persisted digital evidence', asy
       expect((await response.json()).provenance).toBe('simulation_preview')
       await expect(dialog.getByRole('region', { name: 'Simulation preview' })).toBeVisible()
     }
-    await dialog.getByText('Native project package', { exact: true }).click()
-    await dialog.getByRole('button', { name: 'Export .cirpkg' }).click()
-    await expect(dialog.getByRole('status')).toContainText('Exported')
-    await dialog.getByRole('button', { name: 'Verify .cirpkg' }).click()
-    await expect(dialog.getByRole('status')).toContainText('Verified')
-    const restored = localResponse('restore_package')
-    await dialog.getByRole('button', { name: 'Restore to new folder' }).click()
-    await expect(dialog.getByRole('status')).toContainText('Restored')
-    const { directory } = await (await restored).json()
-    expect(await readFile(join(directory, 'assembly.cir3d'), 'utf8')).toBe(assemblyBytes)
   } else {
     await dialog.getByLabel('Projection file').setInputFiles(source!)
   }
@@ -379,7 +383,7 @@ test('runs a native AND projection and displays persisted digital evidence', asy
   if (nativeToken) {
     await page.goto('/')
     await page.getByRole('button', { name: 'Native project', exact: true }).click()
-    const main = page.getByRole('main', { name: 'Circuit workbench' })
+    const main = page.getByRole('region', { name: 'Native project', exact: true })
     await main.getByLabel('Project helper token').fill(nativeToken)
     await main.getByRole('button', { name: 'Open native project', exact: true }).click()
     await main.getByLabel('Native document', { exact: true }).selectOption('schematic')

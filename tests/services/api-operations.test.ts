@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
+import type { CircuitGraphV13 } from '@cirnet/contracts/dto'
 import { apiOperations } from '@cirnet/contracts/operations'
 import { createApiClient, ApiError } from '../../src/services/api/client'
 import { createExperimentsApi } from '../../src/services/api/experiments'
@@ -17,14 +18,15 @@ test('native browser operations preserve their reviewed method and route binding
     publishAssignmentDocumentV3: ['PATCH', '/api/v3/assignment-documents/{assignment_id}/publication'],
     listAssignmentsV3: ['GET', '/api/v3/assignments'],
     getAssignmentV3: ['GET', '/api/v3/assignments/{assignment_id}'],
-    previewCircuitV2: ['POST', '/api/v2/circuits/physical-preview'],
-    validateCircuitV2: ['POST', '/api/v2/circuits/validate'],
-    getCircuitV2: ['GET', '/api/v2/circuits/{document_id}'],
-    saveCircuitV2: ['PUT', '/api/v2/circuits/{document_id}'],
-    createExperimentV2: ['POST', '/api/v2/experiments'],
-    getExperimentDocumentReferenceV2: ['GET', '/api/v2/experiments/{experiment_id}/document-reference'],
-    listCircuitsV2: ['GET', '/api/v2/projects/{project_id}/circuits'],
-    createCircuitV2: ['POST', '/api/v2/projects/{project_id}/circuits'],
+    previewVirtualCircuit: ['POST', '/api/v3/circuits/physical-preview'],
+    validateVirtualCircuit: ['POST', '/api/v3/circuits/validate'],
+    getVirtualCircuit: ['GET', '/api/v3/circuits/{document_id}'],
+    saveVirtualCircuit: ['PUT', '/api/v3/circuits/{document_id}'],
+    createPhysicalExperiment: ['POST', '/api/v3/physical-experiments'],
+    getVirtualExperimentDocumentReference: ['GET', '/api/v3/experiments/{experiment_id}/document-reference'],
+    listVirtualCircuits: ['GET', '/api/v3/projects/{project_id}/circuits'],
+    createVirtualCircuit: ['POST', '/api/v3/projects/{project_id}/circuits'],
+    createVirtualExperiment: ['POST', '/api/v3/experiments'],
     deleteCircuit: ['DELETE', '/api/circuits/{document_id}'],
     runExperiment: ['POST', '/api/experiments/{experiment_id}/run'],
     stopExperiment: ['POST', '/api/experiments/{experiment_id}/stop'],
@@ -44,9 +46,9 @@ test('a missing native write route never retries the legacy endpoint', async () 
       return Response.json({code: 'UNSUPPORTED_DOCUMENT_VERSION', message: 'Update the selected backend.'}, {status})
     }}))
     await assert.rejects(api.create({
-      station_id: 'v1', circuit_graph: {schema_version: '1.0', circuit_id: 'c1', modules: [], connections: []},
+      station_id: 'v1', assignment_id: 'lab-assignment',
     }))
-    assert.deepEqual(calls, ['POST /api/v2/experiments'], `status ${status}`)
+    assert.deepEqual(calls, ['POST /api/v3/physical-experiments'], `status ${status}`)
   }
 })
 
@@ -56,7 +58,7 @@ test('307 and 308 redirects cannot replay an experiment write on the legacy rout
     const server = createServer((request, response) => {
       calls.push(`${request.method} ${request.url}`)
       request.resume()
-      if (request.url === '/api/v2/experiments') {
+      if (request.url === '/api/v3/physical-experiments') {
         response.writeHead(status, {location: '/api/experiments'}).end()
       } else {
         response.writeHead(404, {'content-type': 'application/json'}).end('{}')
@@ -71,9 +73,9 @@ test('307 and 308 redirects cannot replay an experiment write on the legacy rout
       assert(address && typeof address !== 'string')
       const api = createExperimentsApi(createApiClient({baseUrl: `http://127.0.0.1:${address.port}/api`}))
       await assert.rejects(api.create({
-        station_id: 'v1', circuit_graph: {schema_version: '1.0', circuit_id: 'c1', modules: [], connections: []},
+        station_id: 'v1', assignment_id: 'lab-assignment',
       }))
-      assert.deepEqual(calls, ['POST /api/v2/experiments'], `status ${status}`)
+      assert.deepEqual(calls, ['POST /api/v3/physical-experiments'], `status ${status}`)
     } finally {
       await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()))
     }
@@ -98,11 +100,11 @@ test('lifecycle operation identity is sent through the generated optional header
   const api = createExperimentsApi(createApiClient({ fetcher: async (url, options) => {
     requests.push(options ?? {})
     paths.push(String(url))
-    return Response.json(runningExperiment('CREATED'),{status:String(url).endsWith('/experiments')?201:200})
+    return Response.json(runningExperiment('CREATED'),{status:String(url).endsWith('/physical-experiments')?201:200})
   } }))
-  await api.create({ station_id: 'v1', circuit_graph: { schema_version: '1.0', circuit_id: 'c1', modules: [], connections: [] } }, undefined, 'create-key')
+  await api.create({ station_id: 'v1', assignment_id: 'lab-assignment' }, undefined, 'create-key')
   await api.run('e1', undefined, 'run-key')
-  assert.deepEqual(paths, ['/api/v2/experiments', '/api/experiments/e1/run'])
+  assert.deepEqual(paths, ['/api/v3/physical-experiments', '/api/experiments/e1/run'])
   assert.deepEqual(requests.map(request => new Headers(request.headers).get('Idempotency-Key')), ['create-key', 'run-key'])
 })
 
@@ -117,7 +119,7 @@ function operationTypes() {
   // @ts-expect-error The generated operation requires its named path parameter.
   callOperation(client,'getExperiment',{})
   // @ts-expect-error The generated operation requires a request DTO.
-  callOperation(client,'createExperimentV2',{})
+  callOperation(client,'createPhysicalExperiment',{})
   // @ts-expect-error Read operations cannot acquire a command body.
   callOperation(client,'getExperiment',{path:{experiment_id:'e'},body:{}})
   // @ts-expect-error The generated operation name determines its response DTO.
@@ -151,9 +153,13 @@ test('malformed authentication denial invalidates only the matching current sess
 })
 
 test('acceptStatuses does not bypass the documented validation error schema',async()=>{
-  const graph={schema_version:'1.0' as const,circuit_id:'c',modules:[],connections:[]}
+  const graph: CircuitGraphV13 = {
+    schema_version: '1.3', circuit_id: 'c', instances: [], nets: [],
+    provenance: {kind:'native', project_id:'p', schematic_id:'main', manifest_sha256:'a'.repeat(64),
+      resources:[{id:'main',kind:'schematic',sha256:'b'.repeat(64)}]},
+  }
   const client=createApiClient({fetcher:async()=>Response.json({code:'INVALID_CONTRACT',message:'invalid',request_id:'r'},{status:422})})
-  await assert.rejects(callOperation(client,'validateCircuitV2',{body:graph,acceptStatuses:[422]}),(error:unknown)=>error instanceof ApiError&&error.code==='INVALID_RESPONSE')
+  await assert.rejects(callOperation(client,'validateVirtualCircuit',{body:graph,acceptStatuses:[422]}),(error:unknown)=>error instanceof ApiError&&error.code==='INVALID_RESPONSE')
 })
 
 test('documented media permits equivalent quoted parameters and case without weakening status or body validation',async()=>{

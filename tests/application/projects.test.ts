@@ -1,90 +1,125 @@
-import { beforeEach,test } from 'node:test'
+import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { createPinia,setActivePinia } from 'pinia'
-import { useProjectStore } from '../../src/stores/documents/projects'
-import { useCircuitStore } from '../../src/stores/documents/circuit'
-import { useWorkspaceStore } from '../../src/stores/workbench/workspace'
-import { configureApiClient } from '../../src/services/api/client'
+import { useNativeWorkbench } from '../../src/composables/workbench/useNativeWorkbench'
 import { deferred } from '../helpers/capture'
-import type { Project,CircuitDocumentV2 } from '@cirnet/contracts/dto'
+import { circuitPage, projectPage, projectStore, remoteCircuit, remoteProject } from './nativeProjectFixtures'
 
-const project:Project={schema_version:'1.0',project_id:'p1',owner_id:'owner',name:'Project',description:'',revision:1,created_at:1,updated_at:1,access_scope:'private'}
-const document=(revision=1,name='Server name'):CircuitDocumentV2=>({schema_version:'2.0',document_id:'doc1',project_id:'p1',owner_id:'owner',name,revision,graph_schema_version:'1.0',created_at:1,updated_at:revision,
-  graph:{schema_version:'1.0',circuit_id:'embedded-id',modules:[],connections:[],metadata:{extension:{retained:true}}}})
-beforeEach(()=>setActivePinia(createPinia()))
+test('project and canonical circuit discovery follow separate cursors and merge duplicate revisions', async context => {
+  const requests: string[] = []
+  const second = remoteCircuit({ document_id: 'd2' })
+  const projects = projectStore(context, async url => {
+    const path = String(url)
+    requests.push(path)
+    if (path === '/api/projects?limit=50') return projectPage([remoteProject()], 'next-project')
+    if (path === '/api/projects?limit=50&cursor=next-project') {
+      return projectPage([remoteProject('p1', 'owner', 2), remoteProject('p2')])
+    }
+    if (path === '/api/projects/p1') return Response.json(remoteProject('p1', 'owner', 2))
+    if (path === '/api/v3/projects/p1/circuits?limit=50') return circuitPage([remoteCircuit()], 'next-circuit')
+    if (path === '/api/v3/projects/p1/circuits?limit=50&cursor=next-circuit') {
+      return circuitPage([remoteCircuit({ revision: 2 }), second])
+    }
+    throw new Error('Unexpected request ' + path)
+  })
 
-test('pending server navigation cannot dispatch Save or Save As from another UI entry point',async()=>{
-  const projects=useProjectStore()
-  projects.$patch({navigationPending:true} as Partial<typeof projects.$state>)
-  projects.controller=()=>{throw new Error('A loading route must not enter the save controller.')}
-  assert.equal(await projects.saveCurrent(),false)
-  assert.equal(await projects.saveAs('p1'),false)
+  assert.equal(await projects.loadProjects(), true)
+  assert.equal(await projects.loadProjects(true), true)
+  assert.deepEqual(projects.projects.map(project => [project.project_id, project.revision]), [['p1', 2], ['p2', 1]])
+  assert.equal(await projects.selectProject('p1'), true)
+  assert.equal(await projects.loadCircuits(true), true)
+  assert.deepEqual(projects.circuits.map(circuit => [circuit.document_id, circuit.revision]), [['d1', 2], ['d2', 1]])
+  assert.equal(projects.nextProjectCursor, null)
+  assert.equal(projects.nextCircuitCursor, null)
+  assert.equal(requests.length, 5)
 })
 
-test('Pinia tracking proxy action contexts share the same principal-scoped controller',async()=>{
-  const store=useProjectStore();await store.setPrincipal('owner')
-  const first=new Proxy(store,{}),second=new Proxy(store,{})
-  assert.equal(store.controller.call(first),store.controller.call(second))
-  assert.equal(store.controller.call(second).state().principalId,'owner')
-  store.dispose()
+test('late project discovery cannot restore a previous principal’s private list', async context => {
+  const requested = deferred<AbortSignal>()
+  const late = deferred<Response>()
+  let calls = 0
+  const projects = projectStore(context, async (_url, options) => {
+    if (++calls === 1) {
+      requested.resolve(options!.signal!)
+      return late.promise
+    }
+    return projectPage([remoteProject('p2', 'next-owner')])
+  })
+
+  const first = projects.loadProjects()
+  const signal = await requested.promise
+  projects.setPrincipal('next-owner')
+  assert.equal(signal.aborted, true)
+  assert.equal(await projects.loadProjects(), true)
+  late.resolve(projectPage([remoteProject('p1')], 'private-cursor'))
+  assert.equal(await first, false)
+  assert.deepEqual(projects.projects.map(project => project.project_id), ['p2'])
+  assert.equal(projects.nextProjectCursor, null)
+  assert.equal(projects.projectsLoading, false)
 })
 
-test('a disposed workspace can establish the same principal on a fresh controller',async()=>{
-  const store=useProjectStore();await store.setPrincipal('owner');store.dispose()
-  await store.setPrincipal('owner')
-  assert.equal(store.controller().state().principalId,'owner')
-  store.dispose()
+test('renaming and confirmed deletion send current revisions and keep native authorship independent', async context => {
+  const mutations: { method: string; path: string; body: unknown }[] = []
+  const projects = projectStore(context, async (url, options) => {
+    const path = String(url)
+    if (options?.method !== 'GET') mutations.push({
+      method: options!.method!, path, body: JSON.parse(String(options?.body)),
+    })
+    if (path === '/api/v3/projects/p1/circuits?limit=50') return circuitPage([remoteCircuit({ revision: 3 })])
+    if (path === '/api/projects/p1' && options?.method === 'GET') return Response.json(remoteProject())
+    if (path === '/api/projects/p1' && options?.method === 'PATCH') {
+      return Response.json({ ...remoteProject('p1', 'owner', 2), name: 'Renamed', description: 'Revised' })
+    }
+    if (path === '/api/circuits/d1' && options?.method === 'DELETE') {
+      return Response.json({ schema_version: '1.0', document_id: 'd1', deleted: true, revision: 3 })
+    }
+    if (path === '/api/projects/p1' && options?.method === 'DELETE') {
+      return Response.json({ schema_version: '1.0', project_id: 'p1', deleted: true, revision: 2 })
+    }
+    throw new Error('Unexpected request ' + path)
+  })
+  const native = useNativeWorkbench()
+  native.setSchematic('local', { kind: 'schematic', sheets: [], symbols: [], points: [], wires: [] })
+  assert.equal(await projects.selectProject('p1'), true)
+  native.selectSavedCircuit({ documentId: 'd1', revision: 3 })
+  assert.equal(await projects.renameProject('Renamed', 'Revised'), true)
+  assert.equal(await projects.deleteCircuit(projects.circuits[0], false), false)
+  assert.equal(await projects.deleteCircuit(projects.circuits[0], true), true)
+  assert.equal(native.savedCircuit.value, undefined)
+  assert.equal(await projects.deleteProject(false), false)
+  assert.equal(await projects.deleteProject(true), true)
+  assert.equal(native.nativeDocumentId.value, 'local')
+  assert.deepEqual(mutations, [
+    { method: 'PATCH', path: '/api/projects/p1', body: { base_revision: 1, name: 'Renamed', description: 'Revised' } },
+    { method: 'DELETE', path: '/api/circuits/d1', body: { base_revision: 3 } },
+    { method: 'DELETE', path: '/api/projects/p1', body: { base_revision: 2 } },
+  ])
 })
 
-test('project identity change clears all prior drafts and caches synchronously while preserving one editor authority',async()=>{
-  const projects=useProjectStore(),circuit=useCircuitStore()
-  await projects.setPrincipal('first')
-  circuit.renameCurrent('Private first draft');circuit.createDraft('Private inactive draft')
-  useWorkspaceStore().placementProperties={private:'prior principal value'}
-  projects.projects=[project];projects.selectedProjectId='p1'
-  const changed=projects.setPrincipal('second')
-  assert.equal(circuit.drafts.some(draft=>draft.name.startsWith('Private')),false)
-  assert.deepEqual(circuit.past.length<=1,true);assert.deepEqual(projects.projects,[])
-  assert.equal(useWorkspaceStore().placementProperties,null)
-  await changed;assert.equal(projects.saveState.principalId,'second')
-})
-
-test('late project discovery cannot restore another principal private list',async()=>{
-  const response=deferred<Response>();let calls=0
-  configureApiClient({fetcher:async()=>{calls++;return response.promise}})
-  const projects=useProjectStore();await projects.setPrincipal('first')
-  const pending=projects.loadProjects();assert.equal(calls,1);await projects.setPrincipal('second')
-  response.resolve(Response.json({schema_version:'1.0',items:[project],next_cursor:null}));await pending
-  assert.deepEqual(projects.projects,[]);assert.equal(projects.projectsLoading,false)
-})
-
-test('save acknowledgement updates the server base without marking a newer local edit saved or adding history',async()=>{
-  const response=deferred<Response>(),requests:string[]=[]
-  configureApiClient({fetcher:async(url,options)=>{requests.push(String(url));return options?.method==='PUT'?response.promise:Response.json(document())}})
-  const projects=useProjectStore(),circuit=useCircuitStore();await projects.setPrincipal('owner')
-  assert.equal(await projects.openDocument('doc1',true),true)
-  circuit.renameCurrent('Version N');const pending=projects.saveCurrent()
-  circuit.renameCurrent('Version N+1');const history=circuit.past.length
-  response.resolve(Response.json(document(2,'Version N')));assert.equal(await pending,true)
-  assert.equal(projects.saveState.binding?.serverRevision,2);assert.equal(projects.saveState.dirty,true)
-  assert.equal(circuit.current?.name,'Version N+1');assert.equal(circuit.past.length,history)
-  assert.deepEqual(requests,['/api/v2/circuits/doc1','/api/v2/circuits/doc1'])
-})
-
-test('CAS conflicts keep local graph and metadata while exposing explicit conflict state',async()=>{
-  configureApiClient({fetcher:async(_url,options)=>options?.method==='PUT'
-    ?Response.json({code:'REVISION_CONFLICT',message:'Server revision changed.',current_revision:3},{status:409}):Response.json(document())})
-  const projects=useProjectStore(),circuit=useCircuitStore();await projects.setPrincipal('owner');await projects.openDocument('doc1',true)
-  circuit.renameCurrent('Keep this local name');const before=circuit.snapshot()
-  assert.equal(await projects.saveCurrent(),false);assert.equal(projects.saveState.phase,'conflict')
-  assert.equal(circuit.snapshot(),before);assert.equal(projects.saveState.dirty,true)
-})
-
-test('a principal switch during recovery cannot dispatch a prior-principal deletion',async()=>{
-  let requests=0
-  configureApiClient({fetcher:async()=>{requests++;return Response.json({schema_version:'1.0',project_id:'p1',deleted:true,revision:1})}})
-  const projects=useProjectStore();await projects.setPrincipal('first');projects.projects=[project];projects.selectedProjectId='p1'
-  const recovery=deferred<boolean>();projects.controller().checkpoint=()=>recovery.promise
-  const pending=projects.deleteProject(true);await projects.setPrincipal('second');recovery.resolve(true)
-  assert.equal(await pending,false);assert.equal(requests,0)
+test('a deletion acknowledgement preserves the newly selected project and its circuit', async context => {
+  const pending = deferred<Response>(), deleting = deferred<void>()
+  const p2Circuit = remoteCircuit({ project_id: 'p2', document_id: 'd2', revision: 4 })
+  const projects = projectStore(context, async (url, options) => {
+    const path = String(url)
+    if (path === '/api/projects/p1' && options?.method === 'DELETE') {
+      deleting.resolve()
+      return pending.promise
+    }
+    if (path === '/api/projects/p1') return Response.json(remoteProject('p1'))
+    if (path === '/api/projects/p2') return Response.json(remoteProject('p2'))
+    if (path === '/api/v3/projects/p1/circuits?limit=50') return circuitPage([remoteCircuit()])
+    if (path === '/api/v3/projects/p2/circuits?limit=50') return circuitPage([p2Circuit])
+    if (path === '/api/v3/circuits/d2') return Response.json(p2Circuit)
+    throw new Error('Unexpected request ' + path)
+  })
+  assert.equal(await projects.selectProject('p1'), true)
+  const deletion = projects.deleteProject(true)
+  await deleting.promise
+  assert.equal(await projects.selectProject('p2'), true)
+  assert.equal(await projects.openDocument('d2'), true)
+  pending.resolve(Response.json({ schema_version: '1.0', project_id: 'p1', deleted: true, revision: 1 }))
+  assert.equal(await deletion, true)
+  assert.deepEqual(projects.projects.map(project => project.project_id), ['p2'])
+  assert.equal(projects.selectedProjectId, 'p2')
+  assert.deepEqual(projects.circuits.map(circuit => circuit.document_id), ['d2'])
+  assert.equal(useNativeWorkbench().savedCircuit.value?.revision, 4)
 })

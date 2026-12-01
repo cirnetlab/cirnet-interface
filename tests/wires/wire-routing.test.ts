@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { Matrix4, Vector3 } from 'three'
-import type { CircuitModule, Point3, WireVisual } from '../../src/types/circuit'
+import type { ComponentPose, Point3, WireVisual } from '../../src/types/circuit'
 import { getBreadboardContact } from '../../src/electrical/connectivity/BreadboardTopology'
 import { moduleLocalToWorld } from '../../src/electrical/mounting/modulePose'
 import { defaultWireVisual } from '../../src/wires/presentation/wireVisual'
@@ -9,7 +9,7 @@ import { solveWireRoute, snapWirePoint, type WireRouteContext } from '../../src/
 import { materializeWireRoute, moveWireBend, insertWireBend, removeWireBend, dragWireSegment } from '../../src/wires/editing/wireRouteEditing'
 
 function fixture(mode: WireVisual['routeMode'] = 'ORTHOGONAL') {
-  const board: CircuitModule = { id: 'BB', type: 'BREADBOARD', position: { x: 0, y: 0, z: 0 }, rotation: 0 }
+  const board: ComponentPose = { id: 'BB', type: 'BREADBOARD', position: { x: 0, y: 0, z: 0 }, rotation: 0 }
   const wire = { source: 'BB.contact:terminal:A:01', destination: 'BB.contact:terminal:J:03' }
   const context: WireRouteContext = {
     modulePose: id => id === 'BB' ? board : null,
@@ -86,7 +86,7 @@ test('orthogonal segment drag stays perpendicular and snap uses board frame with
 })
 
 test('materialized routing retains its frame when point order reverses across differently rotated supports', () => {
-  const modules: CircuitModule[] = [{ id: 'P', type: 'BREADBOARD', rotation: 37 }, { id: 'Q', type: 'BREADBOARD', rotation: 90, position: { x: 3, y: 0, z: 2 } }]
+  const modules: ComponentPose[] = [{ id: 'P', type: 'BREADBOARD', rotation: 37 }, { id: 'Q', type: 'BREADBOARD', rotation: 90, position: { x: 3, y: 0, z: 2 } }]
   const positions: Record<string, Point3> = { 'L.IN': { x: -4, y: .5, z: 2 }, 'S.OUT': { x: 5, y: .5, z: -2 } }
   const context: WireRouteContext = { modulePose: id => modules.find(m => m.id === id) ?? null, endpoint: e => positions[e] ? { endpoint: e, position: positions[e] } : null }
   const visual: WireVisual = { ...defaultWireVisual(), routeMode: 'ORTHOGONAL', controlPoints: [{ space: 'module', moduleId: 'P', position: { x: 0, y: .36, z: 1 } }, { space: 'module', moduleId: 'Q', position: { x: 1, y: .36, z: 0 } }] }

@@ -1,4 +1,4 @@
-import type { CircuitGraph } from '../../types/circuit'
+import type { CircuitGraphV13 } from '@cirnet/contracts/dto'
 
 /** Presentation data from an existing execution boundary, never a circuit solver. */
 export interface ExecutionDeviceState {
@@ -14,5 +14,5 @@ export interface ExecutionPresentationResult {
   pin_values: Record<string, unknown>
   diagnostics: string[]
 }
-export type ExecutionPresentationAdapter = (graph: CircuitGraph, signal?: AbortSignal) => Promise<ExecutionPresentationResult>
+export type ExecutionPresentationAdapter = (graph: CircuitGraphV13, signal?: AbortSignal) => Promise<ExecutionPresentationResult>
 

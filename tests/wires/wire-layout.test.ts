@@ -8,7 +8,7 @@ import { deriveWireParts } from '../../src/three/wires/WireTerminals'
 import { buildWireGeometry } from '../../src/three/wires/WireGeometry'
 import { assertHealthyWireGeometry } from '../helpers/wireGeometryAssertions'
 import { moduleLocalToWorld } from '../../src/electrical/mounting/modulePose'
-import type { CircuitModule } from '../../src/types/circuit'
+import type { ComponentPose } from '../../src/types/circuit'
 
 const point = (x: number, z: number, y = .36): Point3 => ({ x, y, z })
 function input(index: number, path = [point(-2, 0), point(2, 0)], patch: Partial<WireVisual> = {}): WireLayoutInput {
@@ -163,7 +163,7 @@ test('cache invalidates edit-frame and mode changes even when their current rend
 })
 
 test('multi-bend contact bundle and its fixed collars transform rigidly with board move and arbitrary yaw', () => {
-  const board: CircuitModule = { id: 'BB', type: 'BREADBOARD', rotation: 0, position: { x: 0, y: 0, z: 0 } }
+  const board: ComponentPose = { id: 'BB', type: 'BREADBOARD', rotation: 0, position: { x: 0, y: 0, z: 0 } }
   const entries = () => [0, 1, 2].map(index => {
     const wire = { source: `S${index}`, destination: `D${index}` }, visual: WireVisual = { ...defaultWireVisual(), routeMode: 'FREE', thickness: .052, layer: index, controlPoints: [{ space: 'module', moduleId: 'BB', position: { ...point(0, 0) } }] }
     const route = solveWireRoute(wire, visual, { modulePose: () => board, endpoint: endpoint => ({ endpoint, contactModuleId: 'BB', position: moduleLocalToWorld(endpoint.startsWith('S') ? point(-2, 0, .309) : point(0, 2, .309), board) }) })!

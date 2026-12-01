@@ -1,4 +1,4 @@
-import type { CircuitConnection, WireIdentity, WireVisual } from '../../types/circuit'
+import type { WirePresentation, WireIdentity, WireVisual } from '../../types/circuit'
 import { deriveWireParts } from '../../three/wires/WireTerminals'
 import { createWireLayoutCache } from '../routing/wireLayout'
 import { solveWireRoute, type SolvedWireRoute, type WireRouteContext } from '../routing/wireRouting'
@@ -44,7 +44,7 @@ function insulationOverlaps(a:InsulationEnvelope,b:InsulationEnvelope):boolean {
 
 /** A commit must fit the same continuous insulation used by previews, including
  * the lanes/bridges its edit causes in neighbouring wires. No inputs mutate. */
-export function solveFeasibleWireRoute(wire: WireIdentity, visual: WireVisual, connections: CircuitConnection[], context: WireRouteContext): SolvedWireRoute | null {
+export function solveFeasibleWireRoute(wire: WireIdentity, visual: WireVisual, connections: WirePresentation[], context: WireRouteContext): SolvedWireRoute | null {
   const route=solveWireRoute(wire,visual,context)
   if(!route)return null
   const inputs=connections.filter(peer=>wireKey(peer)!==wireKey(wire)).flatMap(peer=>{

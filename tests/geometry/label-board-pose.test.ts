@@ -1,12 +1,12 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import type { CircuitModule } from '../../src/types/circuit'
+import type { ComponentPose } from '../../src/types/circuit'
 import { moduleLocalToWorld } from '../../src/electrical/mounting/modulePose'
 import { remapLabelBoardReference, synchronizeLabelBoardPoses } from '../../src/geometry/placement/labelBoardPose'
 
-const board: CircuitModule = { id: 'BB', type: 'BREADBOARD', position: { x: 2, y: .7, z: -1 }, rotation: 37 }
+const board: ComponentPose = { id: 'BB', type: 'BREADBOARD', position: { x: 2, y: .7, z: -1 }, rotation: 37 }
 const local = { x: .6, y: .34, z: -.4 }
-const label: CircuitModule = { id: 'NOTE', type: 'LABEL', position: moduleLocalToWorld(local, board), rotation: 52,
+const label: ComponentPose = { id: 'NOTE', type: 'LABEL', position: moduleLocalToWorld(local, board), rotation: 52,
   properties: { version: 1, text: 'Điện áp\n5 V', fontSizeMm: 3, textColor: '#20252A', backgroundColor: '#FAFAF7', paddingMm: 1, boardId: 'BB' } }
 const near = (actual: unknown, expected: unknown) => {
   const a = actual as Record<string, number>, b = expected as Record<string, number>

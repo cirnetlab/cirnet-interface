@@ -8,8 +8,9 @@ import RunRibbonPanel from './execution/RunRibbonPanel.vue'
 import WorkbenchIcon from './chrome/WorkbenchIcon.vue'
 import RibbonCommands from './chrome/RibbonCommands.vue'
 import type { FileCommand, FileMenuItem } from './chrome/fileCommands'
-defineProps<{ fileItems: readonly FileMenuItem[] }>()
-const emit = defineEmits<{ fileCommand: [id: FileCommand] }>()
+import type NativeProjectPanel from './execution/NativeProjectPanel.vue'
+defineProps<{ fileItems: readonly FileMenuItem[]; nativePanel?: InstanceType<typeof NativeProjectPanel> }>()
+const emit = defineEmits<{ fileCommand: [id: FileCommand]; component: [type: string] }>()
 const ui=useUiStore(),drawer=ref<HTMLElement>(),collapseToggle=ref<HTMLButtonElement>()
 const motion=useDrawerMotion({collapsed:()=>ui.componentToolbarCollapsed,drawer:()=>drawer.value})
 const collapseLabel=computed(()=>ui.componentToolbarCollapsed?'Expand Ribbon':'Collapse Ribbon')
@@ -26,10 +27,10 @@ watch(()=>ui.activeRibbonTab,tab=>{
       <section v-for="tab in ribbonTabs" v-show="ui.activeRibbonTab === tab.id" :key="tab.id"
         :id="'workbench-panel-' + tab.id" class="ribbon-tab-panel" role="tabpanel"
         :aria-labelledby="'workbench-tab-' + tab.id" :inert="ui.activeRibbonTab !== tab.id">
-        <ComponentRibbon v-if="tab.id === 'component'" />
+        <ComponentRibbon v-if="tab.id === 'component'" @component="emit('component', $event)" />
         <RunRibbonPanel v-else-if="tab.id === 'run'" />
         <RibbonCommands v-else-if="ui.activeRibbonTab === tab.id" :tab="tab.id"
-          :file-items="fileItems" @file-command="emit('fileCommand', $event)" />
+          :file-items="fileItems" :native-panel="nativePanel" @file-command="emit('fileCommand', $event)" />
       </section>
     </div>
     <button ref="collapseToggle" class="toolbar-collapse-toggle ribbon-collapse-toggle" :aria-label="collapseLabel" :title="collapseLabel" :aria-expanded="!ui.componentToolbarCollapsed" aria-controls="workbench-ribbon" @click="ui.toggleComponentToolbar()"><WorkbenchIcon name="chevron" /></button>

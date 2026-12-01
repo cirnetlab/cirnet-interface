@@ -3,7 +3,7 @@ import { getDefinition } from '../data/editorCatalog'
 import { getPartForType, getPartForModule, physicalDescriptorForPart } from '../data/partCatalog'
 import { normalizeComponentProperties } from '../data/componentProperties'
 import { isLeadEditableType, readLeadProperties } from '../data/leadProperties'
-import type { CircuitModule } from '../types/circuit'
+import type { SceneComponent } from './scene/SceneContent'
 import { buildComponent, disposeObject } from './ComponentModel'
 import { supplyControlValue } from './instruments/PowerSupplyModel'
 import { createStudioEnvironment } from './StudioEnvironment'
@@ -14,7 +14,7 @@ export interface PackageThumbnailRenderer {
   dispose(): void
 }
 export type PackageThumbnailPriority = 'high' | 'visible' | 'preload'
-export interface PackageThumbnailRequest { priority?: PackageThumbnailPriority; module?: CircuitModule; modules?: readonly CircuitModule[] }
+export interface PackageThumbnailRequest { priority?: PackageThumbnailPriority; module?: SceneComponent; modules?: readonly SceneComponent[] }
 export interface PackageThumbnailLease { ready: Promise<string | null>; release(): void; setPriority?(priority: PackageThumbnailPriority): void }
 export interface PackageThumbnailCache {
   acquire(type: string, properties?: Record<string, unknown>, request?: PackageThumbnailRequest): PackageThumbnailLease
@@ -32,8 +32,8 @@ export interface PackageThumbnailCacheOptions {
 export const packageThumbnailCacheKey = Symbol.for('cirnet.package-thumbnails')
 
 interface Entry {
-  module?: CircuitModule
-  modules?: CircuitModule[]
+  module?: SceneComponent
+  modules?: SceneComponent[]
   refs: number
   priorities: Map<symbol, PackageThumbnailPriority>
   order: number
@@ -252,7 +252,7 @@ export function createPackageThumbnailCache(options: PackageThumbnailCacheOption
     acquire(type, properties, request) {
       const definition = getDefinition(type), descriptor = request?.module ? getPartForModule(request.module) : getPartForType(type)
       if (!definition || disposed) return { ready: Promise.resolve(null), release() {} }
-      let module: CircuitModule, modules: CircuitModule[] = [], key: string
+      let module: SceneComponent, modules: SceneComponent[] = [], key: string
       try {
         // Snapshot reactive draft data without retaining or mutating an instance
         // or the shared descriptor defaults. Legacy input normalizes at this boundary.
@@ -270,7 +270,7 @@ export function createPackageThumbnailCache(options: PackageThumbnailCacheOption
             // Preserve only the one geometry dependency, never a whole graph or
             // unrelated private instance metadata. World translation is framed out.
             modules = [{ id: 'thumbnail-board', type: support.type, position: { x: 0, y: 0, z: 0 }, rotation: support.rotation ?? 0 }]
-            module.mount = JSON.parse(JSON.stringify(original.mount)) as CircuitModule['mount']
+            module.mount = JSON.parse(JSON.stringify(original.mount)) as SceneComponent['mount']
             module.mount!.boardId = 'thumbnail-board'
           } else if (original.rotation !== undefined) module.rotation = original.rotation
         }

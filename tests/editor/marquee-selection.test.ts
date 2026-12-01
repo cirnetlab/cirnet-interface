@@ -4,31 +4,53 @@ import { BoxGeometry, Group, Mesh, MeshBasicMaterial, PerspectiveCamera, Vector3
 import { createPinia, setActivePinia } from 'pinia'
 import { nextTick } from 'vue'
 import { useWorkspaceStore } from '../../src/stores/workbench/workspace'
-import { useCircuitStore } from '../../src/stores/documents/circuit'
 import { dispatch, loadSfc, mountSfc } from '../helpers/vueSfc'
 import { createSceneManager } from '../../src/three/scene/SceneManager'
-import { wireHarness } from '../helpers/wireHarness'
+import type { AssemblyEndpoint, AssemblyPlacementView } from '../../src/three/scene/AssemblyScene'
 import { defaultWireVisual } from '../../src/wires/presentation/wireVisual'
 
-test('one-pixel marquee selects the visible edge of a thick wire at 200 percent without graph or history edits', async () => {
-  const h = wireHarness()
+function nativeScene(thickness?: number) {
+  const manager = createSceneManager({
+    renderer: { setSize() {}, render() {}, dispose() {} },
+    requestFrame: () => 1,
+    cancelFrame() {},
+  })
+  const placements: AssemblyPlacementView[] = [
+    { id: 'A', type: 'CLOCK', position: [-40, 0, 0] },
+    { id: 'B', type: 'LED', position: [40, 0, 0] },
+  ]
+  const wire = { source: 'A.OUT', destination: 'B.IN' }
+  const endpoints = new Map<string, AssemblyEndpoint>([
+    [wire.source, { kind: 'port', instance: 'A', port: 'OUT' }],
+    [wire.destination, { kind: 'port', instance: 'B', port: 'IN' }],
+  ])
+  const connections = [{ ...wire, metadata: { wireVisual: { ...defaultWireVisual(), thickness } } }]
+  manager.resize(1000, 700)
+  manager.showAssemblyPlacements(placements, [])
+  manager.syncAssemblyWires(endpoints, connections)
+  manager.setGhost('CLOCK', { x: 0, y: 0, z: -2 })
+  return { manager, placements, connections, wire }
+}
+
+test('one-pixel marquee selects the visible edge of a thick native wire at 200 percent', () => {
+  const { manager, placements, connections, wire } = nativeScene(.2)
   try {
-    const a = h.circuit.placeModule('CLOCK', { x: -2, y: 0, z: 0 }), b = h.circuit.placeModule('LED', { x: 2, y: 0, z: 0 })
-    const wire = { source: `${a}.OUT`, destination: `${b}.IN` }
-    h.circuit.connectEndpoints(wire.source, wire.destination, { ...defaultWireVisual(), thickness: .2 })
-    await nextTick(); h.flush(); h.manager.setZoom(200); h.circuit.past = []
-    h.manager.setGhost('CLOCK', { x: 0, y: 0, z: -2 })
-    const graph = h.circuit.exportGraph(), geometry = (h.manager.wires.children[0] as Mesh).geometry
-    const segment = h.manager.wireRoute(wire)!.segments.filter(segment => segment.editable).sort((left, right) => new Vector3(right.start.x, right.start.y, right.start.z).distanceTo(new Vector3(right.end.x, right.end.y, right.end.z)) - new Vector3(left.start.x, left.start.y, left.start.z).distanceTo(new Vector3(left.end.x, left.end.y, left.end.z)))[0]
-    const center = h.manager.project(new Vector3(segment.start.x, segment.start.y, segment.start.z).lerp(new Vector3(segment.end.x, segment.end.y, segment.end.z), .5))
+    manager.setZoom(200)
+    const bytes = JSON.stringify({ placements, connections })
+    const geometry = (manager.wires.children[0] as Mesh).geometry
+    const distance = (segment: { start: { x: number; y: number; z: number }; end: { x: number; y: number; z: number } }) =>
+      new Vector3(segment.start.x, segment.start.y, segment.start.z).distanceTo(new Vector3(segment.end.x, segment.end.y, segment.end.z))
+    const segment = manager.wireRoute(wire)!.segments.filter(item => item.editable).sort((a, b) => distance(b) - distance(a))[0]
+    const center = manager.project(new Vector3(segment.start.x, segment.start.y, segment.start.z)
+      .lerp(new Vector3(segment.end.x, segment.end.y, segment.end.z), .5))
     const y = center.y + 8
-    assert.equal(h.manager.pick(center.x, y)?.kind, 'wire', 'the selected pixel lies on the rendered tube surface')
-    const result = h.manager.selectInRect({ left: center.x - .5, right: center.x + .5, top: y - .5, bottom: y + .5 })
-    assert.deepEqual(result.wires, [wire], 'surface selection uses the rendered diameter rather than a fixed centerline margin')
-    assert.equal(h.circuit.exportGraph(), graph); assert.equal(h.circuit.past.length, 0)
-    assert.ok((h.manager.wires.children[0] as Mesh).geometry === geometry)
+    assert.equal(manager.pick(center.x, y)?.kind, 'wire')
+    const result = manager.selectAssemblyInRect({ left: center.x - .5, right: center.x + .5, top: y - .5, bottom: y + .5 })
+    assert.deepEqual(result.wires, [wire])
+    assert.equal(JSON.stringify({ placements, connections }), bytes)
+    assert.equal((manager.wires.children[0] as Mesh).geometry, geometry)
     assert.equal(result.moduleIds.includes('PLACE'), false)
-  } finally { h.dispose() }
+  } finally { manager.dispose() }
 })
 
 test('marquee uses projected visible triangles instead of a rotated model bounding rectangle', async () => {
@@ -58,32 +80,34 @@ test('projected geometry crosses a rectangle with outside vertices and excludes 
   } finally { mesh.geometry.dispose(); (mesh.material as MeshBasicMaterial).dispose() }
 })
 
-test('SceneManager marquee queries committed objects only and highlights without rebuilding or mutating graph', () => {
-  const manager = createSceneManager({ renderer: { setSize() {}, render() {}, dispose() {} }, requestFrame: () => 1, cancelFrame() {} })
-  const graph = { schema_version: '1.0' as const, circuit_id: 'marquee', modules: [{ id: 'A', type: 'CLOCK', position: { x: -3, y: 0, z: 0 } }, { id: 'B', type: 'LED', position: { x: 3, y: 0, z: 0 }, rotation: 45 }], connections: [{ source: 'A.OUT', destination: 'B.IN' }] }
+test('assembly marquee highlights committed models and wires with their original resources', () => {
+  const { manager, placements, connections, wire } = nativeScene()
   try {
-    manager.resize(1000, 700); manager.syncGraph(graph); manager.setGhost('CLOCK', { x: 0, y: 0, z: -3 })
-    const snapshot = JSON.stringify(graph), models = [...manager.models.values()], geometries = models.map(model => (model.children.find(item => item instanceof Mesh) as Mesh)?.geometry)
-    const query = Reflect.get(manager, 'selectInRect') as (rect: { left: number; top: number; right: number; bottom: number }) => { moduleIds: string[]; wires: { source: string; destination: string }[] }
-    assert.equal(typeof query, 'function', 'SceneManager provides a graph-ID selection projection')
-    const result = query({ left: 0, top: 0, right: 1000, bottom: 700 })
-    assert.deepEqual(result.moduleIds, ['A', 'B']); assert.deepEqual(result.wires, graph.connections)
-    const highlight = Reflect.get(manager, 'highlightSelection') as (modules: string[], wires: { source: string; destination: string }[]) => void
-    highlight(result.moduleIds, result.wires)
-    assert.ok(models.every(model => model.children.some(child => child.userData.isOutline)), 'all committed modules receive model-owned outlines')
-    assert.ok(manager.scene.getObjectByName('wire-tools')?.children.some(child => child.name.startsWith('wire-multi-outline:') && child.visible), 'wire selection has a visible overlay')
-    assert.equal(JSON.stringify(graph), snapshot)
-    models.forEach((model, i) => { assert.ok(manager.models.get(model.userData.id) === model); assert.ok((model.children.find(item => item instanceof Mesh) as Mesh)?.geometry === geometries[i]) })
-    manager.highlight('A')
-    assert.equal(models[1].children.some(child => child.userData.isOutline), false, 'normal single editing removes temporary multiple highlight')
+    const root = manager.scene.getObjectByName('native-assembly')!
+    const bytes = JSON.stringify({ placements, connections })
+    const models = [...root.children]
+    const geometry = (manager.wires.children[0] as Mesh).geometry
+    const result = manager.selectAssemblyInRect({ left: 0, top: 0, right: 1000, bottom: 700 })
+    assert.deepEqual(result.moduleIds, ['A', 'B'])
+    assert.deepEqual(result.wires, [wire])
+    manager.showAssemblyPlacements(placements, result.moduleIds)
+    manager.highlightAssemblyWires(undefined, result.wires)
+    assert.ok(models.every(model => model.children.some(child => child.userData.isOutline)))
+    assert.ok(manager.scene.getObjectByName('wire-tools')?.children.some(
+      child => child.name.startsWith('wire-multi-outline:') && child.visible,
+    ))
+    assert.equal(JSON.stringify({ placements, connections }), bytes)
+    assert.deepEqual(root.children, models)
+    assert.equal((manager.wires.children[0] as Mesh).geometry, geometry)
+    manager.showAssemblyPlacements(placements, ['A'])
+    assert.equal(models[1].children.some(child => child.userData.isOutline), false)
   } finally { manager.dispose() }
 })
 
-test('marquee selection keeps graph/history/camera state unchanged and reconciles Inspector single selection', () => {
+test('marquee selection preserves zoom and reconciles single-selection state', () => {
   setActivePinia(createPinia())
-  const workspace = useWorkspaceStore(), circuit = useCircuitStore()
-  circuit.createDraft(); circuit.placeModule('CLOCK', { x: 0, y: 0, z: 0 }); circuit.past = []
-  const snapshot = circuit.snapshot(), zoom = workspace.zoom
+  const workspace = useWorkspaceStore()
+  const zoom = workspace.zoom
   const toggle = Reflect.get(workspace, 'toggleMarquee') as () => void
   const select = Reflect.get(workspace, 'setMarqueeSelection') as (value: { moduleIds: string[]; wires: { source: string; destination: string }[] }) => void
   assert.equal(typeof toggle, 'function', 'marquee mode must be independently activatable')
@@ -96,16 +120,17 @@ test('marquee selection keeps graph/history/camera state unchanged and reconcile
   workspace.selectModule('B'); assert.equal(Reflect.get(workspace, 'marqueeActive'), false); assert.deepEqual(Reflect.get(workspace, 'selectedModuleIds'), [])
   toggle(); select({ moduleIds: ['A', 'B'], wires: [] }); workspace.setTool('wire')
   assert.equal(Reflect.get(workspace, 'marqueeActive'), false); assert.deepEqual(Reflect.get(workspace, 'selectedModuleIds'), [])
-  assert.equal(circuit.snapshot(), snapshot); assert.equal(circuit.past.length, 0); assert.equal(workspace.zoom, zoom)
+  assert.equal(workspace.zoom, zoom)
 })
 
 test('Marquee Select sits between Zoom In and Fit and remains distinct from Zoom To Area', async () => {
   const pinia = createPinia(); setActivePinia(pinia)
-  const workspace = useWorkspaceStore(), circuit = useCircuitStore()
-  circuit.createDraft(); circuit.placeModule('CLOCK', { x: 0, y: 0, z: 0 })
+  const workspace = useWorkspaceStore()
   const beforeDocument = Object.getOwnPropertyDescriptor(globalThis, 'document')
   Object.defineProperty(globalThis, 'document', { configurable: true, value: { querySelector: () => null } })
-  const view = mountSfc(await loadSfc('components/workbench/execution/SimulationStatusBar.vue'), pinia)
+  const view = mountSfc(await loadSfc('components/workbench/execution/SimulationStatusBar.vue'), pinia, {
+    viewport: { hasContent: true, focus() {}, fit() {}, zoomIn() {}, zoomOut() {} },
+  })
   try {
     const labels = view.all().filter(node => node.tag === 'button').map(node => node.props['aria-label'])
     const index = labels.indexOf('Zoom In')

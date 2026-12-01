@@ -1,10 +1,12 @@
 import { expect, test } from '@playwright/test'
+import { nativeShellEvidence, observeNativeScene, projectAssemblyBody, projectAssemblyJumper, projectContact, sceneReady } from '../helpers/native-scene'
 
 test('native assembly mounts, reanchors, undoes and reopens exact catalog contacts', async ({ page }) => {
   const token = process.env.CIRNET_E2E_NATIVE_PROJECT_TOKEN
   test.skip(!token || !process.env.CIRNET_E2E_STANDARD_CATALOG, 'Requires a native helper with the selected standard catalog')
-  test.setTimeout(120_000)
+  test.setTimeout(210_000)
   page.setDefaultTimeout(12_000)
+  await observeNativeScene(page)
   await page.goto('/')
   await page.getByRole('button', { name: 'Native project', exact: true }).click()
   const workbench = page.getByRole('region', { name: 'Native project', exact: true })
@@ -42,6 +44,7 @@ test('native assembly mounts, reanchors, undoes and reopens exact catalog contac
   const initialBoard = await contents.inputValue()
   const viewport = assembly.locator('canvas[aria-label="Assembly placement origins"]')
   await viewport.scrollIntoViewIfNeeded()
+  await page.getByRole('button', { name: 'Move', exact: true }).click()
   await assembly.getByRole('button', { name: 'Fit assembly' }).click()
   const canvasBounds = (await viewport.boundingBox())!
   const center = { x: canvasBounds.x + canvasBounds.width / 2, y: canvasBounds.y + canvasBounds.height / 2 }
@@ -101,9 +104,114 @@ test('native assembly mounts, reanchors, undoes and reopens exact catalog contac
   await assembly.getByRole('button', { name: 'Reanchor flexible leads' }).click()
   await expect(terminal).toHaveText(['terminal_cA_c02', 'terminal_cA_c06'])
   const bytes = await contents.inputValue()
-  const mount = JSON.parse(bytes).payload.mounts[0]
-  expect(mount.mode).toBe('flexible')
+  const mountedInstance = await placement.inputValue()
+  const mount = JSON.parse(bytes).payload.mounts.find((item: { instance: string }) => item.instance === mountedInstance)
+  expect(mount).toMatchObject({ instance: mountedInstance, mode: 'flexible' })
   expect(mount.leads).toHaveLength(2)
+  await viewport.scrollIntoViewIfNeeded()
+  await sceneReady(page)
+  const bodyPoint = await projectAssemblyBody(page, mountedInstance)
+  const viewportBounds = (await viewport.boundingBox())!
+  const release = page.waitForResponse(response => new URL(response.url()).port === '18173' &&
+    response.request().method() === 'POST' && response.request().postDataJSON().edit?.kind === 'release_mount')
+  await page.mouse.move(bodyPoint.x, bodyPoint.y)
+  await page.mouse.down()
+  await page.mouse.move(viewportBounds.x + 12, bodyPoint.y, { steps: 6 })
+  await page.mouse.up()
+  expect((await release).status()).toBe(200)
+  await expect.poll(async () => {
+    const assembly = JSON.parse(await contents.inputValue()).payload
+    return assembly.mounts.some((entry: { instance: string }) => entry.instance === mountedInstance)
+  }).toBe(false)
+  await workbench.getByRole('button', { name: 'Undo native edit' }).click()
+  await expect(contents).toHaveValue(bytes)
+
+  await workbench.getByText('Assembly wiring', { exact: true }).click()
+  await workbench.getByLabel('Wiring schematic', { exact: true }).selectOption('schematic')
+  await workbench.getByRole('button', { name: 'Read assembly endpoints' }).click()
+  const start = workbench.getByLabel('Wire start', { exact: true })
+  const end = workbench.getByLabel('Wire end', { exact: true })
+  const startContact = start.locator('option').filter({ hasText: / · terminal_cA_c01$/ })
+  const endContact = end.locator('option').filter({ hasText: / · terminal_cF_c06$/ })
+  await expect(startContact).toHaveCount(1)
+  await expect(endContact).toHaveCount(1)
+  await start.selectOption((await startContact.getAttribute('value'))!)
+  await end.selectOption((await endContact.getAttribute('value'))!)
+  await workbench.getByRole('button', { name: 'Connect assembly endpoints' }).click()
+  await expect(workbench.getByRole('status')).toHaveText('Native assembly link saved.')
+  const jumper = JSON.parse(await contents.inputValue()).payload.jumpers[0]
+  expect(jumper.start.contact).toBe('terminal_cA_c01')
+  expect(jumper.end.contact).toBe('terminal_cF_c06')
+  expect(jumper.start.board).toBe(jumper.end.board)
+  const mountedWithJumper = await contents.inputValue()
+  await placement.selectOption(jumper.start.board)
+  await viewport.press('ArrowRight')
+  await expect(workbench.getByRole('status')).toHaveText('Native graphical edit saved.')
+  const afterBoardMove = JSON.parse(await contents.inputValue()).payload
+  expect(afterBoardMove.jumpers).toEqual([jumper])
+  const mounted = afterBoardMove.assembly.instances.find((item: { id: string }) => item.id === mountedInstance)
+  expect(mounted.parent).toBe(jumper.start.board)
+  await workbench.getByRole('button', { name: 'Undo native edit' }).click()
+  await expect(contents).toHaveValue(mountedWithJumper)
+  await workbench.getByRole('button', { name: 'Undo native edit' }).click()
+  await expect(contents).toHaveValue(bytes)
+
+  await viewport.scrollIntoViewIfNeeded()
+  await sceneReady(page)
+  await page.getByRole('button', { name: 'Wire', exact: true }).click()
+  await assembly.getByRole('button', { name: 'Blue wire' }).click()
+  await assembly.getByRole('button', { name: 'Orthogonal 90° route mode' }).click()
+  await viewport.scrollIntoViewIfNeeded()
+  const startPoint = await projectContact(page, jumper.start.board, 'terminal:B:18')
+  const endPoint = await projectContact(page, jumper.start.board, 'terminal:G:20')
+  await page.mouse.click(startPoint.x, startPoint.y)
+  await expect(assembly.getByText('Select the other endpoint.', { exact: true })).toBeVisible()
+  await page.mouse.click(endPoint.x, endPoint.y)
+  await expect(workbench.getByText('Native assembly link saved.', { exact: true })).toBeVisible()
+  const graphical = JSON.parse(await contents.inputValue()).payload.jumpers[0]
+  expect(graphical).toMatchObject({
+    start: { board: jumper.start.board, contact: 'terminal_cB_c18' },
+    end: { board: jumper.start.board, contact: 'terminal_cG_c20' },
+    color_rgb: [57, 126, 198], mode: 'orthogonal',
+  })
+  await page.getByRole('button', { name: 'Select', exact: true }).click()
+  await viewport.scrollIntoViewIfNeeded()
+  const routePoint = await projectAssemblyJumper(page)
+  await page.mouse.click(routePoint.x, routePoint.y)
+  await expect(assembly.getByRole('button', { name: 'Blue wire' })).toHaveAttribute('aria-pressed', 'true')
+  await viewport.press('Control+c')
+  await viewport.press('Control+v')
+  await expect(assembly.getByText('Choose the start contact for this jumper.', { exact: false })).toBeVisible()
+  const beforeCopy = await contents.inputValue()
+  const copyPoint = await projectContact(page, jumper.start.board, 'terminal:B:26')
+  await page.mouse.move(copyPoint.x, copyPoint.y)
+  await expect(contents).toHaveValue(beforeCopy)
+  await page.mouse.click(copyPoint.x, copyPoint.y)
+  await expect.poll(async () => JSON.parse(await contents.inputValue()).payload.jumpers.length).toBe(2)
+  const [original, copied] = JSON.parse(await contents.inputValue()).payload.jumpers
+  expect(original).toEqual(graphical)
+  expect(copied).toMatchObject({
+    start: { board: jumper.start.board, contact: 'terminal_cB_c26' },
+    end: { board: jumper.start.board, contact: 'terminal_cG_c28' },
+    color_rgb: [57, 126, 198], mode: 'orthogonal',
+  })
+  await viewport.press('Escape')
+  await workbench.getByRole('button', { name: 'Undo native edit' }).click()
+  await expect(contents).toHaveValue(beforeCopy)
+  await workbench.getByRole('button', { name: 'Undo native edit' }).click()
+  await expect(contents).toHaveValue(bytes)
+
+  await sceneReady(page)
+  const assemblyView = await nativeShellEvidence(page)
+  await document.selectOption('schematic')
+  await expect(workbench.getByLabel('Schematic drawing', { exact: true })).toBeVisible()
+  await document.selectOption('assembly')
+  await sceneReady(page)
+  const reopenedView = await nativeShellEvidence(page)
+  expect(reopenedView.camera).toBe(assemblyView.camera)
+  expect(reopenedView.scene).toBe(assemblyView.scene)
+  expect(Math.hypot(...reopenedView.position.map((axis, index) => axis - assemblyView.position[index]))).toBeLessThan(0.03)
+
   await workbench.getByRole('button', { name: 'Close native project' }).click()
   await credential.fill(token!)
   await workbench.getByRole('button', { name: 'Open native project' }).click()
@@ -161,6 +269,32 @@ test('native assembly mounts, reanchors, undoes and reopens exact catalog contac
   const instance = schematic.instances.find((item: { reference: string }) => item.reference === 'Switch1').id
   expect(graph.controls).toEqual([{ instance, id: 'state', value: '1' }])
 
+  const families = page.getByRole('toolbar', { name: 'Component families', exact: true })
+  await expect(families.locator('button[data-group]')).toHaveText(['Structure', 'Passive', 'Active', 'Output', 'Contacts', 'Logic ICs', 'Arithmetic ICs', 'Display', 'Instruments', 'Notation'])
+  await families.locator('[data-group="logic"]').click()
+  const search = page.getByRole('searchbox', { name: 'Search components', exact: true })
+  await search.fill('74HC08')
+  const chip = page.locator('.palette-items [data-component-type="SN74HC08N"]')
+  await expect(chip).toBeVisible()
+  await page.getByRole('button', { name: 'Clear component search', exact: true }).click()
+  await expect(search).toHaveValue('')
+  await search.fill('74HC08')
+  const drawing = workbench.getByLabel('Schematic drawing', { exact: true })
+  await drawing.scrollIntoViewIfNeeded()
+  const drawingBounds = (await drawing.boundingBox())!
+  const placementWrite = page.waitForResponse(response => new URL(response.url()).port === '18173' &&
+    response.request().method() === 'POST' && response.request().postDataJSON().edit?.kind === 'place_component')
+  await chip.dragTo(drawing, { targetPosition: { x: drawingBounds.width * .85, y: drawingBounds.height * .83 } })
+  const placed = await placementWrite
+  expect(placed.status()).toBe(200)
+  const exact = placed.request().postDataJSON().edit.placement
+  await expect.poll(async () => JSON.parse(await contents.inputValue()).payload.schematic.instances
+    .find((item: { id: string }) => item.id === exact.instance)?.component.component).toBe(exact.component)
+  await page.getByRole('tab', { name: 'Simulate', exact: true }).click()
+  await expect(page.locator('#ribbon-palette')).toBeHidden()
+  await page.getByRole('tab', { name: 'Component', exact: true }).click()
+  await expect(page.locator('#ribbon-palette')).toBeHidden()
+
   await workbench.getByText('Native libraries', { exact: true }).click()
   await workbench.getByLabel('New library ID').fill('custom-catalog')
   await workbench.getByLabel('New library name').fill('Custom verification catalog')
@@ -185,4 +319,85 @@ test('native assembly mounts, reanchors, undoes and reopens exact catalog contac
   await removeLibrary.click()
   await expect(workbench.getByRole('status')).toHaveText('Native library removed from the project.')
   await expect(document.locator('option[value="custom-catalog"]')).toHaveCount(0)
+
+  await document.selectOption('schematic')
+  const annotation = workbench.getByRole('group', { name: 'Sheet annotations' })
+  await expect(annotation).toBeVisible()
+  const originalSchematic = JSON.parse(await contents.inputValue()).payload.schematic
+  const note = 'Điện trở < 1 kΩ\n<b>plain</b>'
+  await annotation.getByLabel('Annotation text').fill(note)
+  await annotation.getByRole('button', { name: 'Save annotation' }).click()
+  await expect(workbench.getByText('Native graphical edit saved.', { exact: true })).toBeVisible()
+  const withAnnotation = JSON.parse(await contents.inputValue()).payload.schematic
+  expect(withAnnotation.annotations.at(-1).text).toBe(note)
+  expect(withAnnotation.instances).toEqual(originalSchematic.instances)
+  expect(withAnnotation.nets).toEqual(originalSchematic.nets)
+  await expect(workbench.locator('svg.native-schematic text')).toContainText('<b>plain</b>')
+  await workbench.getByRole('button', { name: 'Undo native edit' }).click()
+  await expect(workbench.getByText('Native edit undone.', { exact: true })).toBeVisible()
+  expect(JSON.parse(await contents.inputValue()).payload.schematic).toEqual(originalSchematic)
+
+  await document.selectOption('assembly')
+  await expect(viewport).toBeVisible()
+  const beforeInstruments = await contents.inputValue()
+  await page.getByRole('tab', { name: 'Component', exact: true }).click()
+  await families.locator('[data-group="instruments"]').click()
+  await page.locator('.palette-items [data-component-type="OSCILLOSCOPE"]').click()
+  await expect(assembly.getByText('Click the assembly to place the instrument model. Escape cancels.')).toBeVisible()
+  await viewport.scrollIntoViewIfNeeded()
+  const box = (await viewport.boundingBox())!
+  await page.mouse.click(box.x + box.width * .7, box.y + box.height * .65)
+  await expect(workbench.getByText('Native graphical edit saved.', { exact: true })).toBeVisible()
+  const instruments = JSON.parse(await contents.inputValue()).payload.assembly.instances
+  const scope = instruments.find((item: { extensions?: Record<string, string> }) => item.extensions?.['cirnet.bench-instrument'] === 'OSCILLOSCOPE')
+  expect(scope.name).toBe('Oscilloscope')
+  expect(scope).not.toHaveProperty('component')
+  expect(scope).not.toHaveProperty('schematic')
+  const instrumentProjection = page.waitForResponse(response => new URL(response.url()).port === '18173' &&
+    response.request().method() === 'POST' && response.request().postDataJSON().action === 'project')
+  await workbench.getByRole('button', { name: 'Generate CircuitGraph 1.3' }).click()
+  const result = await instrumentProjection
+  expect(result.status()).toBe(200)
+  const exchange = JSON.parse((await result.json()).graph)
+  expect(exchange.instances.some((instance: { id: string }) => instance.id === scope.id)).toBe(false)
+  expect(exchange.physical.instances.find((instance: { id: string }) => instance.id === scope.id)).not.toHaveProperty('component')
+  await expect(workbench.getByText('Projection ready for validation and saving.', { exact: true })).toBeVisible()
+  await workbench.getByRole('button', { name: 'Undo native edit' }).click()
+  await expect(contents).toHaveValue(beforeInstruments)
+
+  await families.locator('[data-group="notation"]').click()
+  await page.locator('.palette-items [data-component-type="LABEL"]').click()
+  await assembly.getByRole('textbox', { name: 'Label text', exact: true }).fill('Rail A < 5 V')
+  await assembly.getByRole('button', { name: 'Preview Label' }).click()
+  await viewport.scrollIntoViewIfNeeded()
+  const boardPoint = await projectContact(page, jumper.start.board, 'terminal:B:18')
+  await page.mouse.click(boardPoint.x, boardPoint.y)
+  await expect(workbench.getByText('Native graphical edit saved.', { exact: true })).toBeVisible()
+  const savedLabel = JSON.parse(await contents.inputValue()).payload.assembly.instances
+    .find((item: { extensions?: Record<string, object> }) => item.extensions?.['cirnet.board-annotation'])
+  expect(savedLabel.parent).toBe(jumper.start.board)
+  expect(savedLabel.extensions['cirnet.board-annotation']).toMatchObject({ text: 'Rail A < 5 V', paddingMm: 1 })
+  expect(savedLabel).not.toHaveProperty('component')
+  const withBoardLabel = await contents.inputValue()
+  const placements = assembly.getByRole('combobox', { name: 'Assembly placement', exact: true })
+  await placements.selectOption(savedLabel.id)
+  const beforeLabelPosition = (await assembly.getByText(/^Position \(mm\)/).innerText())
+    .replace('Position (mm) ', '').split(', ').map(Number)
+  await placements.selectOption(jumper.start.board)
+  await assembly.getByRole('button', { name: 'Delete placement', exact: true }).click()
+  await expect(placements.locator(`option[value="${jumper.start.board}"]`)).toHaveCount(0)
+  const removedBoard = JSON.parse(await contents.inputValue()).payload
+  expect(removedBoard.mounts.some((item: { board: string }) => item.board === jumper.start.board)).toBe(false)
+  expect(removedBoard.assembly.instances.find((item: { id: string }) => item.id === mountedInstance)).not.toHaveProperty('parent')
+  expect(removedBoard.assembly.instances.find((item: { id: string }) => item.id === savedLabel.id)).not.toHaveProperty('parent')
+  await placements.selectOption(savedLabel.id)
+  const detachedLabelPosition = (await assembly.getByText(/^Position \(mm\)/).innerText())
+    .replace('Position (mm) ', '').split(', ').map(Number)
+  for (const [index, coordinate] of detachedLabelPosition.entries()) {
+    expect(coordinate).toBeCloseTo(beforeLabelPosition[index], 9)
+  }
+  await workbench.getByRole('button', { name: 'Undo native edit' }).click()
+  await expect(contents).toHaveValue(withBoardLabel)
+  await workbench.getByRole('button', { name: 'Undo native edit' }).click()
+  await expect(contents).toHaveValue(beforeInstruments)
 })

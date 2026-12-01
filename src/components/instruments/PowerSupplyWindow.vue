@@ -1,36 +1,67 @@
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue'
-import { useCircuitStore } from '../../stores/documents/circuit'
-import { useWorkspaceStore } from '../../stores/workbench/workspace'
+import { computed, ref, watch } from 'vue'
+import { useNativeWorkbench } from '../../composables/workbench/useNativeWorkbench'
 import { useInstrumentStore } from '../../stores/lab/instrument'
-import { supplyControlValue, supplyControlMaximum, type SupplyControl } from '../../three/instruments/PowerSupplyModel'
+import { supplyControlMaximum } from '../../three/instruments/PowerSupplyModel'
 import { SUPPLY_THEME } from '../../data/instrumentVisuals'
-const circuit = useCircuitStore(), workspace = useWorkspaceStore(), instrument = useInstrumentStore()
-const selected = computed(() => circuit.graph?.modules.find(module => module.id === workspace.selectedModuleId && module.type === 'POWER_SUPPLY'))
-const voltage = computed(() => supplyControlValue(selected.value?.properties, 'voltage_v') as number)
-const current = computed(() => supplyControlValue(selected.value?.properties, 'current_limit_a') as number)
-const on = computed(() => !!selected.value && supplyControlValue(selected.value.properties, 'power_on') === true)
-const error = ref('')
-const controls = [{ key: 'voltage_v', label: 'Voltage', input: 'Voltage setpoint', unit: 'V' }, { key: 'current_limit_a', label: 'Current / Ampe', input: 'Current limit', unit: 'A' }] as const
-type NumericControl = typeof controls[number]['key']
-const textDrafts = reactive<Partial<Record<NumericControl, string>>>({})
-const value = (key: SupplyControl) => supplyControlValue(selected.value?.properties, key) as number
-for (const {key} of controls) watch(() => selected.value ? value(key) : undefined, () => { delete textDrafts[key] }, {flush:'sync'})
-watch([() => selected.value?.id, () => circuit.current?.id, () => instrument.principalId], () => {
-  error.value = ''; for (const {key} of controls) delete textDrafts[key]
-}, {flush:'sync'})
-function update(key: SupplyControl, next: number | boolean) {
-  if (!selected.value) return
-  try { circuit.updateModuleProperties(selected.value.id, { [key]: next }); error.value = '' }
-  catch (reason) { error.value = reason instanceof Error ? reason.message : String(reason) }
+const { nativeDocumentId, nativeSchematic, applySchematicEdit } = useNativeWorkbench()
+const instrument = useInstrumentStore()
+const supplies = computed(() => nativeSchematic.value?.instances?.filter(row =>
+  row.library === 'cirnet-standard' && row.component === 'CIRNET-DC-SUPPLY') ?? [])
+const selectedId = ref('')
+const selected = computed(() => supplies.value.find(row => row.id === selectedId.value) ??
+  (supplies.value.length === 1 ? supplies.value[0] : undefined))
+const voltage = computed(() => {
+  const value = selected.value?.parameters.find(row => row.id === 'voltage' && row.unit === 'volt')?.value
+  return Number(value ?? 5)
+})
+const on = computed(() => !!selected.value && nativeSchematic.value?.initial_controls?.find(row =>
+  row.instance === selected.value?.id && row.control === 'state')?.value !== '0')
+const current = computed(() => Number(selected.value?.requested_current_limit_ampere ?? 0))
+const error = ref(''), voltageDraft = ref<string>(), currentDraft = ref<string>()
+const maxVoltage = supplyControlMaximum('voltage_v')
+const maxCurrent = supplyControlMaximum('current_limit_a')
+watch(voltage, () => { voltageDraft.value = undefined }, {flush:'sync'})
+watch(current, () => { currentDraft.value = undefined }, {flush:'sync'})
+function resetDrafts() {
+  error.value = ''
+  voltageDraft.value = undefined
+  currentDraft.value = undefined
 }
-function change(key: NumericControl, event: Event) {
+watch([nativeDocumentId, () => instrument.principalId], () => {
+  selectedId.value = ''
+  resetDrafts()
+}, {flush:'sync'})
+watch(() => selected.value?.id, resetDrafts, {flush:'sync'})
+function toggle() {
+  if (!selected.value) return
+  applySchematicEdit({ kind: 'set_initial_control', instance: selected.value.id, control: 'state', value: on.value ? '0' : '1' })
+}
+function changeVoltage(event: Event) {
+  if (!selected.value) return
   const input = event.target as HTMLInputElement
-  // Native controls commit on change (one graph/history action per drag), and
-  // always read back canonical state after validation. Text drafts own no setpoint.
-  update(key, input.value.trim() ? Number(input.value) : NaN)
-  delete textDrafts[key]
-  input.value = selected.value ? String(value(key)) : ''
+  const value = input.value.trim(), numeric = Number(value)
+  voltageDraft.value = undefined
+  if (!/^(?:0|[1-9]\d*)(?:\.\d+)?$/.test(value) || !Number.isFinite(numeric) || numeric > maxVoltage) {
+    error.value = 'Enter a voltage between 0 and ' + maxVoltage + ' V.'
+    input.value = String(voltage.value)
+    return
+  }
+  applySchematicEdit({ kind: 'set_component_parameter', instance: selected.value.id, parameter: 'voltage', value, unit: 'volt' })
+  error.value = ''
+}
+function changeCurrent(event: Event) {
+  if (!selected.value) return
+  const input = event.target as HTMLInputElement
+  const value = input.value.trim(), numeric = Number(value)
+  currentDraft.value = undefined
+  if (!/^(?:0|[1-9]\d*)(?:\.\d+)?$/.test(value) || !Number.isFinite(numeric) || numeric > maxCurrent) {
+    error.value = 'Enter a current limit between 0 and ' + maxCurrent + ' A.'
+    input.value = String(current.value)
+    return
+  }
+  applySchematicEdit({ kind: 'set_requested_current_limit', instance: selected.value.id, ampere: value })
+  error.value = ''
 }
 </script>
 <template>
@@ -39,16 +70,44 @@ function change(key: NumericControl, event: Event) {
       <header class="supply-header"><div><strong>net<span>*CIRCUIT</span></strong><small>POWER BENCH SUPPLY</small></div><span class="supply-status">{{ selected ? selected.id : 'NO SUPPLY SELECTED' }}</span></header>
       <div class="supply-front">
         <div class="supply-display" :class="{ 'is-off': !on }" aria-label="Local supply settings; no measured telemetry">
-          <template v-if="selected && on"><small>LOCAL SETPOINTS</small><div class="supply-reading"><b>{{ voltage.toFixed(2) }}</b><span>V</span></div><div class="supply-reading current"><b>{{ current.toFixed(2) }}</b><span>A</span></div><div class="supply-reading"><b>—</b><span>W</span></div><small>POWER MEASUREMENT UNAVAILABLE</small></template>
-          <div v-else class="supply-screen-empty"><strong>{{ selected ? 'DISPLAY OFF' : 'NO SUPPLY SELECTED' }}</strong><span>{{ selected ? 'Setpoints retained in circuit' : 'Select a Power Supply in the workspace' }}</span></div>
+          <template v-if="selected && on"><small>LOCAL SETPOINTS</small><div class="supply-reading"><b>{{ voltage.toFixed(2) }}</b><span>V</span></div><div class="supply-reading current"><b>—</b><span>A</span></div><div class="supply-reading"><b>—</b><span>W</span></div><small>POWER MEASUREMENT UNAVAILABLE</small></template>
+          <div v-else class="supply-screen-empty"><strong>{{ selected ? 'DISPLAY OFF' : 'NO SUPPLY SELECTED' }}</strong><span>{{ selected ? 'Voltage retained in the native schematic' : 'Open a native schematic with a supported DC supply' }}</span></div>
         </div>
-        <fieldset :disabled="!selected" class="supply-controls" aria-label="Local supply setpoint controls"><legend class="visually-hidden">Local configuration only</legend>
-          <div v-for="control in controls" :key="control.key" class="supply-control" :style="{ '--knob-angle': (value(control.key) / supplyControlMaximum(control.key) * 270 - 135) + 'deg' }"><strong>{{ control.label }}</strong><div class="supply-knob" aria-hidden="true"><i /></div><input type="range" :aria-label="control.key === 'voltage_v' ? 'Voltage knob' : 'Current knob'" min="0" :max="supplyControlMaximum(control.key)" step="0.01" :value="textDrafts[control.key]??value(control.key)" @input="textDrafts[control.key]=($event.target as HTMLInputElement).value" @change="change(control.key, $event)" /><label><span class="visually-hidden">{{ control.input }}</span><input type="number" :aria-label="control.input" min="0" :max="supplyControlMaximum(control.key)" step="0.01" :value="textDrafts[control.key]??(selected ? value(control.key) : '')" @input="textDrafts[control.key]=($event.target as HTMLInputElement).value" @change="change(control.key, $event)" /><span>{{ control.unit }}</span></label><small>0 – {{ supplyControlMaximum(control.key) }} {{ control.unit }}</small></div>
-        </fieldset>
+        <div class="supply-controls">
+          <label v-if="supplies.length > 1">Supply
+            <select aria-label="Native DC supply" v-model="selectedId">
+              <option value="">Select a supply</option>
+              <option v-for="supply in supplies" :key="supply.id" :value="supply.id">{{ supply.reference }}</option>
+            </select>
+          </label>
+          <fieldset :disabled="!selected" aria-label="Local supply setpoint controls">
+            <legend class="visually-hidden">Local configuration only</legend>
+            <div class="supply-control" :style="{ '--knob-angle': (voltage / maxVoltage * 270 - 135) + 'deg' }">
+              <strong>Voltage</strong><div class="supply-knob" aria-hidden="true"><i /></div>
+              <input type="range" aria-label="Voltage knob" min="0" :max="maxVoltage" step="0.01"
+                :value="voltageDraft ?? voltage" @input="voltageDraft=($event.target as HTMLInputElement).value" @change="changeVoltage" />
+              <label><span class="visually-hidden">Voltage setpoint</span>
+                <input type="number" aria-label="Voltage setpoint" min="0" :max="maxVoltage" step="0.01"
+                  :value="voltageDraft ?? (selected ? voltage : '')" @input="voltageDraft=($event.target as HTMLInputElement).value" @change="changeVoltage" />
+                <span>V</span>
+              </label><small>0 – {{ maxVoltage }} V</small>
+            </div>
+            <div class="supply-control" :style="{ '--knob-angle': (current / maxCurrent * 270 - 135) + 'deg' }">
+              <strong>Current limit</strong><div class="supply-knob" aria-hidden="true"><i /></div>
+              <input type="range" aria-label="Current limit knob" min="0" :max="maxCurrent" step="0.01"
+                :value="currentDraft ?? current" @input="currentDraft=($event.target as HTMLInputElement).value" @change="changeCurrent" />
+              <label><span class="visually-hidden">Requested current limit</span>
+                <input type="number" aria-label="Requested current limit" min="0" :max="maxCurrent" step="0.01"
+                  :value="currentDraft ?? (selected ? current : '')" @input="currentDraft=($event.target as HTMLInputElement).value" @change="changeCurrent" />
+                <span>A</span>
+              </label><small>0 – {{ maxCurrent }} A</small>
+            </div>
+          </fieldset>
+        </div>
       </div>
-      <div class="supply-connections"><div class="supply-power"><span>POWER</span><button type="button" role="switch" aria-label="Power switch" :aria-checked="on" :disabled="!selected" title="Toggle local supply power state" @click="update('power_on', !on)"><span>I</span><span>O</span></button><small>{{ selected ? (on ? 'ON' : 'OFF') : '—' }}</small></div><div class="supply-terminal"><i aria-hidden="true" /><strong>Vcc</strong><small>Visual terminal</small></div><div class="supply-terminal ground"><i aria-hidden="true" /><strong>Gnd</strong><small>Visual terminal</small></div></div>
+      <div class="supply-connections"><div class="supply-power"><span>POWER</span><button type="button" role="switch" aria-label="Power switch" :aria-checked="on" :disabled="!selected" title="Toggle local supply power state" @click="toggle"><span>I</span><span>O</span></button><small>{{ selected ? (on ? 'ON' : 'OFF') : '—' }}</small></div><div class="supply-terminal"><i aria-hidden="true" /><strong>Vcc</strong><small>Visual terminal</small></div><div class="supply-terminal ground"><i aria-hidden="true" /><strong>Gnd</strong><small>Visual terminal</small></div></div>
       <p v-if="error" role="alert" class="supply-error">{{ error }}</p>
-      <footer class="supply-footer"><span>LOCAL SETPOINTS · NO TELEMETRY</span><small>Configuration is saved in Circuit Graph. Physical output is not connected.</small></footer>
+      <footer class="supply-footer"><span>LOCAL SETPOINTS · NO TELEMETRY</span><small>DC simulation uses the saved voltage and power state. The requested current limit is stored with the schematic.</small></footer>
     </div>
   </div>
 </template>

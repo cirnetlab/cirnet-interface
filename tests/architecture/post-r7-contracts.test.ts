@@ -26,6 +26,8 @@ test('browser distinguishes fixed/reference bindings, channel 1 and resolution e
 })
 
 test('browser rejects invalid reference CircuitGraph even within a valid assignment envelope',()=>{
-  const assignment={schema_version:'1.0',assignment_id:'a',title:'a',lab_endpoints:[],assessment_policy:'FUNCTIONAL_ONLY'}
-  assert.throws(()=>parseLab('AssignmentDefinition',{...assignment,reference_design_graph:{schema_version:'1.0'}}))
+  const assignment={schema_version:'3.0',assignment_id:'a',title:'a',lab_endpoints:[],assessment_policy:'FUNCTIONAL_ONLY'}
+  for (const schema_version of ['1.0', '1.1', '1.2']) {
+    assert.throws(()=>parseLab('AssignmentDefinitionV3',{...assignment,reference_design_graph:{schema_version}}))
+  }
 })

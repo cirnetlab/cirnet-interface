@@ -4,7 +4,7 @@ import {resolve} from 'node:path'
 import {root,lock,verifyBytes,archiveEntry,cachedSelection} from './contracts-artifacts.mjs'
 
 const paths=Object.freeze({
-  'physical-hc08-led':'contracts/circuit-schema/examples/physical-hc08-led.json',
+  'circuit-graph-v13-schema':'contracts/circuit/circuit-v1.3.schema.json',
   'capture-layout':'contracts/capture/layout.json',
   'logic-pinouts':'tests/fixtures/logic-pinouts.json',
   'legacy-hc08-metadata':'device-library/logic-ic/74hc08.json',

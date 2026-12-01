@@ -4,8 +4,6 @@ import { createPinia, setActivePinia } from 'pinia'
 import { defineComponent, h, nextTick, provide } from 'vue'
 import { createPackageThumbnailCache, packageThumbnailCacheKey, type PackageThumbnailCache } from '../../src/three/PackageThumbnails'
 import { useUiStore } from '../../src/stores/workbench/ui'
-import { useWorkspaceStore } from '../../src/stores/workbench/workspace'
-import { useCircuitStore } from '../../src/stores/documents/circuit'
 import { dispatch, loadSfc, mountSfc } from '../helpers/vueSfc'
 
 const rectangle = (top: number, bottom: number, left = 0, right = 680) => ({ top, bottom, left, right, width: right - left, height: bottom - top, x: left, y: top, toJSON() {} }) as DOMRectReadOnly
@@ -118,8 +116,11 @@ test('a controlled desktop palette actually captures 25 models once and reopenin
 
 test('Search Clear, Escape, Enter and grid Arrow/Home/End navigation retain their focus and placement behavior', async () => {
   const environment = globals(), pinia = createPinia(); setActivePinia(pinia)
-  const ui = useUiStore(), workspace = useWorkspaceStore(); ui.activeRibbonGroup = 'logic'
-  const view = mountSfc(await loadSfc('components/workbench/palette/ComponentRibbon.vue'), pinia)
+  const ui = useUiStore(); ui.activeRibbonGroup = 'logic'
+  const chosen: string[] = []
+  const ribbon = await loadSfc('components/workbench/palette/ComponentRibbon.vue')
+  const wrapper = defineComponent({ render: () => h(ribbon, { onComponent: (type: string) => chosen.push(type) }) })
+  const view = mountSfc(wrapper, pinia)
   try {
     await nextTick(); await nextTick()
     const root = view.all().find(node => node.props.class === 'component-library-content')!
@@ -152,7 +153,7 @@ test('Search Clear, Escape, Enter and grid Arrow/Home/End navigation retain thei
     dispatch(input, 'onInput', 'SN74HC08N'); await nextTick()
     const type = cards()[0]!.props['data-component-type']
     key(input, 'Enter'); await nextTick()
-    assert.equal(workspace.placementType, type); assert.equal(ui.activeRibbonGroup, null); assert.equal(focused, trigger)
+    assert.deepEqual(chosen, [type]); assert.equal(ui.activeRibbonGroup, null); assert.equal(focused, trigger)
     ui.activeRibbonGroup = 'logic'; await nextTick()
     const nextInput = view.find('input', 'aria-label', 'Search components'); bindFocus(nextInput)
     dispatch(nextInput, 'onInput', 'schmitt'); await nextTick()
@@ -160,7 +161,7 @@ test('Search Clear, Escape, Enter and grid Arrow/Home/End navigation retain thei
     assert.equal(nextInput.props.value, ''); assert.equal(focused, nextInput)
     key(nextInput, 'Escape'); await nextTick()
     assert.equal(ui.activeRibbonGroup, null); assert.equal(focused, trigger)
-    assert.equal(workspace.placementType, type)
+    assert.deepEqual(chosen, [type])
   } finally { view.app.unmount(); environment.restore() }
 })
 
@@ -173,10 +174,15 @@ test('fast Search updates results immediately while old thumbnails resolve witho
     return { ready, release() { entry.released = true } }
   } }
   const ribbon = await loadSfc('components/workbench/palette/ComponentRibbon.vue')
-  const wrapper = defineComponent({ setup() { provide(packageThumbnailCacheKey, cache); return () => h(ribbon) } })
-  const ui = useUiStore(), workspace = useWorkspaceStore(), circuit = useCircuitStore()
-  circuit.createDraft(); workspace.armPlacement('RESISTOR_AXIAL'); ui.activeRibbonGroup = 'logic'
-  const before = circuit.snapshot(), history = circuit.past.length, view = mountSfc(wrapper, pinia)
+  const chosen: string[] = []
+  const wrapper = defineComponent({
+    setup() {
+      provide(packageThumbnailCacheKey, cache)
+      return () => h(ribbon, { onComponent: (type: string) => chosen.push(type) })
+    },
+  })
+  const ui = useUiStore(); ui.activeRibbonGroup = 'logic'
+  const view = mountSfc(wrapper, pinia)
   try {
     await nextTick(); await nextTick()
     const observer = environment.observers[0]!, initial = [...observer.targets]
@@ -193,7 +199,6 @@ test('fast Search updates results immediately while old thumbnails resolve witho
     assert.ok(!view.all().some(node => typeof node.props.src === 'string' && node.props.src.includes('old-')))
     dispatch(view.find('button', 'aria-label', 'Clear component search'), 'onClick'); await nextTick()
     assert.equal(view.all().filter(node => node.props['data-component-type']).length, 40)
-    assert.equal(workspace.placementType, 'RESISTOR_AXIAL')
-    assert.equal(circuit.snapshot(), before); assert.equal(circuit.past.length, history)
+    assert.deepEqual(chosen, [], 'search and thumbnail completion do not issue placement intent')
   } finally { view.app.unmount(); environment.restore() }
 })

@@ -3,12 +3,11 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { paletteGroups, type PaletteCard } from '../../../data/paletteCatalog'
 import ComponentThumbnail from './ComponentThumbnail.vue'
 import { useUiStore } from '../../../stores/workbench/ui'
-import { useWorkspaceStore } from '../../../stores/workbench/workspace'
 import WorkbenchIcon from '../chrome/WorkbenchIcon.vue'
 import { createFrameTask } from '../../../composables/workbench/frameTasks'
 import { refreshThumbnailVisibility } from '../../../composables/workbench/thumbnailVisibility'
 const ui = useUiStore()
-const workspace = useWorkspaceStore()
+const emit = defineEmits<{ component: [type: string] }>()
 const root = ref<HTMLElement>()
 const paletteItems = ref<HTMLElement>()
 const visible = computed(() => ui.activeRibbonTab === 'component' && !ui.componentToolbarCollapsed)
@@ -43,20 +42,15 @@ function choose(card: PaletteCard) {
   // The palette will disappear. Retain a stable keyboard return target first.
   root.value?.querySelector?.<HTMLButtonElement>(`[data-group="${ui.activeRibbonGroup}"]`)?.focus()
   if (item.window) ui.openWindow(item.window)
-  else if (item.type === 'JUMPER') { ui.selectEditor('3d'); workspace.setTool('wire') }
-  else if (card.placeable) { ui.selectEditor('3d'); workspace.armPlacement(item.type); ui.openWindow('component-info', { activate: false }) }
-  else { workspace.preview(item.type); workspace.editError = item.name + ' has no placeable editor model yet.' }
+  else if (item.type === 'JUMPER') ui.selectEditor('3d')
+  else if (card.placeable) emit('component', item.type)
   ui.activeRibbonGroup = null
 }
 function drag(event: DragEvent, card: PaletteCard) {
   const { item } = card
   if (!visible.value || !card.placeable || !event.dataTransfer) { event.preventDefault(); return }
   event.dataTransfer.setData('application/x-cirnet-component', item.type)
-  event.dataTransfer.setData('application/x-netcircuit-component', item.type)
   event.dataTransfer.effectAllowed = 'copy'
-  ui.selectEditor('3d')
-  workspace.armPlacement(item.type)
-  ui.openWindow('component-info', { activate: false })
 }
 function outside(event: PointerEvent) { if (visible.value && event.target instanceof Node && !root.value?.contains(event.target)) ui.activeRibbonGroup = null }
 function clearSearch() { query.value = ''; searchInput.value?.focus?.() }

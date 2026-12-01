@@ -3,11 +3,10 @@ import {resolve} from 'node:path'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { Box3, Group, Mesh, MeshBasicMaterial, MeshStandardMaterial, PlaneGeometry, Vector3 } from 'three'
-import { createPinia, setActivePinia } from 'pinia'
+import { MM_TO_WORLD } from '../../src/data/partCatalog'
 import { buildComponent, disposeObject } from '../../src/three/ComponentModel'
 import { getDefinition } from '../../src/data/editorCatalog'
 import { ribbonGroups } from '../../src/data/ribbon'
-import { useCircuitStore } from '../../src/stores/documents/circuit'
 import { createSceneManager } from '../../src/three/scene/SceneManager'
 import { readFile } from 'node:fs/promises'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
@@ -26,13 +25,6 @@ test('two-channel scope is placeable from Instruments, with no fabricated electr
   assert.deepEqual(definition.ports, []); assert.deepEqual(definition.parameters, [])
   const item = ribbonGroups.find((g) => g.id === 'instruments')!.items.find((i) => i.type === 'OSCILLOSCOPE')!
   assert.equal(item.window, undefined, 'palette selection places the model')
-  setActivePinia(createPinia())
-  const store = useCircuitStore(); store.createDraft()
-  const id = store.placeModule('OSCILLOSCOPE', { x: 2, y: 0, z: -1 })
-  store.moveModule(id, { x: 4, y: 0, z: 3 }); store.rotateModule(id)
-  assert.equal(store.graph!.modules[0].rotation, 90)
-  store.undo(); store.undo(); assert.deepEqual(store.graph!.modules[0].position, { x: 2, y: 0, z: -1 })
-  assert.deepEqual(store.graph!.connections, [])
 })
 
 test('scope has centered local knob pivots, independent screen, three BNCs and a bounded mesh budget', () => {
@@ -114,16 +106,24 @@ test('reference front layout has a silver case, wide screen, complete controls, 
   } finally { disposeObject(model) }
 })
 
-test('scope participates in the existing selected-object transform gizmo after graph movement/yaw', () => {
+test('scope participates in the existing selected-object gizmo after native assembly movement and yaw', () => {
   const manager = createSceneManager({ renderer: { setSize() {}, render() {}, dispose() {} }, requestFrame: () => 1, cancelFrame() {} })
   try {
     manager.resize(1000, 700)
-    manager.syncGraph({ schema_version: '1.0', circuit_id: 'scope', modules: [{ id: 'SCOPE', type: 'OSCILLOSCOPE', position: { x: 3, y: 0, z: 2 }, rotation: 45 }], connections: [] })
-    manager.highlight('SCOPE')
+    const initial = { id: 'SCOPE', type: 'OSCILLOSCOPE', position: [2 / MM_TO_WORLD, 0, -1 / MM_TO_WORLD] as const }
+    const diagonal = Math.SQRT1_2
+    manager.showAssemblyPlacements([initial], [])
+    manager.showAssemblyPlacements([{ ...initial, position: [3 / MM_TO_WORLD, 0, 2 / MM_TO_WORLD],
+      transform: [diagonal, 0, diagonal, 0, 1, 0, -diagonal, 0, diagonal] }], ['SCOPE'])
+    manager.setAssemblyGizmo('SCOPE')
     assert.ok(manager.gizmoHandlePosition('xz')); assert.ok(manager.gizmoHandlePosition('rotate-y'))
-    const model = manager.models.get('SCOPE')!
+    const model = manager.scene.getObjectByName('native-assembly')!.children[0]!
     assert.ok(model.getObjectByName('screen'))
-    assert.deepEqual(model.position.toArray(), [3, 0, 2]); assert.equal(model.rotation.y, Math.PI / 4)
+    assert.deepEqual(model.getWorldPosition(new Vector3()).toArray(), [3, 0, 2])
+    assert.ok(model.getWorldDirection(new Vector3()).distanceTo(new Vector3(diagonal, 0, diagonal)) < 1e-8)
+    manager.showAssemblyPlacements([initial], [])
+    assert.deepEqual(model.getWorldPosition(new Vector3()).toArray(), [2, 0, -1])
+    assert.equal(manager.scene.getObjectByName('committed-wires')!.children.length, 0)
   } finally { manager.dispose() }
 })
 

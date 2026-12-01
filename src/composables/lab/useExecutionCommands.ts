@@ -1,58 +1,60 @@
-import { computed,inject,onBeforeUnmount,provide,ref,watch,type InjectionKey } from 'vue'
-import { useCircuitStore } from '../../stores/documents/circuit'
+import { computed,inject,onBeforeUnmount,provide,ref,type InjectionKey } from 'vue'
 import { useStationStore } from '../../stores/lab/station'
 import { useExperimentStore } from '../../stores/lab/experiment'
 import { useInstrumentStore } from '../../stores/lab/instrument'
-import { useProjectStore } from '../../stores/documents/projects'
 import { useAuthStore } from '../../stores/auth'
-import { useWorkspaceStore } from '../../stores/workbench/workspace'
-import type { PreRunConfiguration } from '../../application/instruments/configuration'
-import type { CircuitGraph } from '../../types/circuit'
+import { hasOperation } from '../../services/api/operations'
+import { useNativeWorkbench } from '../workbench/useNativeWorkbench'
 
-/** One instance belongs to the workspace shell. Ribbon visibility never owns
- * preflight, the preparation latch or an in-flight Create acknowledgement. */
+/** Ribbon and monitor share the workspace-owned execution commands. */
 function createExecutionCommands(){
-  const circuit=useCircuitStore(),station=useStationStore(),experiment=useExperimentStore()
-  const instrument=useInstrumentStore(),projects=useProjectStore(),auth=useAuthStore(),workspace=useWorkspaceStore()
-  const preparing=ref(false),cancelRequested=ref(false),configurationVersion=ref(0)
+  const station=useStationStore(),experiment=useExperimentStore()
+  const instrument=useInstrumentStore(),auth=useAuthStore()
+  const {savedCircuit}=useNativeWorkbench()
+  const preparing=ref(false)
   let disposed=false
-  watch(()=>[instrument.requestedInputErrors,instrument.captureDurationNs,instrument.captureSignals,instrument.captureMaxEvents,instrument.clockDraft,instrument.triggerDraft,instrument.generator,instrument.generatorEnabled,instrument.generatorPlanChannels,instrument.testVectors],()=>{configurationVersion.value++},{deep:true,flush:'sync'})
   onBeforeUnmount(()=>{disposed=true})
-  const canRun=computed(()=>!preparing.value&&!auth.pending&&station.canExecute&&!experiment.busy&&(station.mode==='simulation'?!!circuit.graph:!!experiment.assignmentId))
-  const primaryLabel=computed(()=>preparing.value?'Cancel':experiment.canStop?'Stop':'Run')
-  const primaryDisabled=computed(()=>preparing.value?cancelRequested.value:experiment.canStop?false:!canRun.value)
-  const blockedReason=computed(()=>auth.pending?'Checking the current account.':experiment.error||station.error||'Select an available station and assignment when required.')
+  const canRun=computed(()=>!preparing.value&&!auth.pending&&station.canExecute&&!experiment.busy&&(
+    station.mode==='simulation'
+      ? hasOperation('createVirtualExperiment')&&!!savedCircuit.value
+      : hasOperation('createPhysicalExperiment')&&!!experiment.assignmentId
+  ))
+  const primaryLabel=computed(()=>experiment.canStop?'Stop':'Run')
+  const primaryDisabled=computed(()=>!experiment.canStop&&!canRun.value)
+  const blockedReason=computed(()=>{
+    if(auth.pending)return 'Checking the current account.'
+    if(experiment.error||station.error)return experiment.error || station.error || ''
+    if(!station.canExecute)return 'Select an available station.'
+    if(station.mode==='simulation'&&!savedCircuit.value)return 'Select or save a native circuit revision in Virtual Digital.'
+    if(station.mode==='hardware'&&!experiment.assignmentId)return 'Select an assignment for physical execution.'
+    return 'Execution is unavailable for the selected station.'
+  })
   async function run(){
     if(disposed||preparing.value||!canRun.value)return false
-    const epoch=auth.connectionEpoch,principal=auth.principal?.principal_id,requestVersion=experiment.requestVersion
-    const draft=circuit.activeId,revision=circuit.documentRevision,mode=station.mode,target=station.executionTarget,assignment=experiment.assignmentId
-    const graph:CircuitGraph|null=circuit.graph?JSON.parse(JSON.stringify(circuit.graph)):null
-    let configuration:PreRunConfiguration
-    try{configuration=instrument.preRunConfiguration(target!.capabilities!)}
-    catch(error){workspace.editError=error instanceof Error?error.message:'Instrument configuration is invalid.';return false}
-    const capture=configuration.capture_config,configurationRevision=configurationVersion.value,reference=projects.controller().currentSavedReference()
-    const current=()=>!disposed&&!auth.pending&&epoch===auth.connectionEpoch&&principal===auth.principal?.principal_id
-      &&configurationRevision===configurationVersion.value&&requestVersion===experiment.requestVersion&&draft===circuit.activeId&&revision===circuit.documentRevision
-      &&mode===station.mode&&target?.station_id===station.executionTarget?.station_id&&assignment===experiment.assignmentId
-      &&capture.duration_ns===instrument.captureDurationNs&&capture.signals.length===instrument.captureSignals.length
-      &&capture.signals.every((signal,index)=>signal===instrument.captureSignals[index])&&station.canExecute&&!experiment.busy
-    preparing.value=true;cancelRequested.value=false
+    const target=station.executionTarget
+    if(!target?.capabilities)return false
+    const circuit=savedCircuit.value, assignment=experiment.assignmentId
+    preparing.value=true
     try{
-      if(mode==='simulation'&&graph?.schema_version==='1.1'){
-        try{await circuit.evaluatePhysical()}
-        catch(error){if(current())workspace.editError=error instanceof Error?error.message:'Physical simulation failed.';return false}
+      const configuration=instrument.preRunConfiguration(target.capabilities)
+      instrument.configurationError=null
+      const body={
+        station_id:target.station_id,
+        ...(assignment?{assignment_id:assignment}:{}),
+        ...(circuit?{circuit_document_id:circuit.documentId,circuit_revision:circuit.revision}:{}),
+        ...configuration,
       }
-      if(!current())return false
       preparing.value=false
-      return await experiment.run(graph,target,capture,reference,configuration)
-    }finally{preparing.value=false;cancelRequested.value=false}
+      return target.mode==='simulation'
+        ? await experiment.runVirtualDocument(target,body)
+        : await experiment.runPhysical(target,body)
+    }catch(error){
+      instrument.configurationError=error instanceof Error?error.message:'Instrument configuration is invalid.'
+      return false
+    }finally{preparing.value=false}
   }
   async function stop(){
     if(disposed)return
-    if(preparing.value){
-      if(!cancelRequested.value){cancelRequested.value=true;experiment.cancelPending()}
-      return
-    }
     // Once Create is sent the existing lifecycle must receive/reconcile its
     // identity and stop that owned execution; never abort or replay Create.
     await experiment.stop()
@@ -65,8 +67,10 @@ const commandsKey=Symbol.for('cirnet:workspace-execution') as InjectionKey<Execu
 export function provideExecutionCommands():ExecutionCommands {
   const commands=createExecutionCommands();provide(commandsKey,commands);return commands
 }
-export function useExecutionCommands():ExecutionCommands {
+export function useExecutionCommands():ExecutionCommands
+export function useExecutionCommands(optional:true):ExecutionCommands|undefined
+export function useExecutionCommands(optional=false):ExecutionCommands|undefined {
   const commands=inject(commandsKey)
-  if(!commands)throw new Error('Run controls require the workspace shell execution owner.')
+  if(!commands&&!optional)throw new Error('Run controls require the workspace shell execution owner.')
   return commands
 }

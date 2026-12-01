@@ -1,13 +1,17 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { createPinia, setActivePinia } from 'pinia'
-import { Sprite, Vector3, type Object3D } from 'three'
+import { Matrix4, Sprite, Vector3, type Object3D } from 'three'
 import { placementInitialRotation } from '../../src/geometry/placement/placementRotation'
-import { parseCircuitFile } from '../../src/services/files/circuitFile'
-import { useCircuitStore } from '../../src/stores/documents/circuit'
+import { MM_TO_WORLD } from '../../src/data/partCatalog'
 import { buildComponent, disposeObject } from '../../src/three/ComponentModel'
 import { createSceneManager } from '../../src/three/scene/SceneManager'
-import type { CircuitGraph } from '../../src/types/circuit'
+import type { AssemblyPlacementView } from '../../src/three/scene/AssemblyScene'
+
+function nativePlacement(id: string, type: string, position: [number, number, number], degrees: number): AssemblyPlacementView {
+  const matrix = new Matrix4().makeRotationY(degrees * Math.PI / 180).elements
+  return { id, type, position: position.map(axis => axis / MM_TO_WORLD) as [number, number, number],
+    transform: [matrix[0], matrix[4], matrix[8], matrix[1], matrix[5], matrix[9], matrix[2], matrix[6], matrix[10]] }
+}
 
 for (const type of ['OSCILLOSCOPE', 'GENERATOR']) {
   test(`${type} starts Y-up with its panel facing world +Z for every camera heading`, () => {
@@ -24,24 +28,23 @@ for (const type of ['OSCILLOSCOPE', 'GENERATOR']) {
     }
   })
 
-  test(`${type} keeps manual world yaw and translation when saved and reopened`, () => {
-    setActivePinia(createPinia())
-    const store = useCircuitStore(); store.createDraft()
-    const id = store.placeModule(type, { x: 4, y: 0.5, z: -3 }, placementInitialRotation(type))
-    store.rotateModule(id, 90)
-    const reopened = parseCircuitFile(store.exportGraph())
-    const model = buildComponent(reopened.modules[0])
+  test(`${type} keeps manual world yaw and translation when the native read view is restored`, () => {
+    const native = nativePlacement('I', type, [4, .5, -3], 90)
+    const reopened = JSON.parse(JSON.stringify(native)) as AssemblyPlacementView
+    const manager = createSceneManager({ renderer: { setSize() {}, render() {}, dispose() {} },
+      requestFrame: () => 1, cancelFrame() {} })
     try {
-      assert.equal(reopened.modules[0].rotation, 90)
-      assert.deepEqual(model.position.toArray(), [4, 0.5, -3])
-      assert.equal(model.rotation.y, Math.PI / 2)
+      manager.showAssemblyPlacements([reopened], [])
+      const model = manager.scene.getObjectByName('native-assembly')!.children[0]!
+      assert.deepEqual(model.getWorldPosition(new Vector3()).toArray(), [4, .5, -3])
+      model.updateWorldMatrix(true, true)
       const front = new Vector3(0, 0, 1).transformDirection(model.getObjectByName('screen')!.matrixWorld)
       assert.ok(front.x > 0.98 && Math.abs(front.z) < 1e-8, 'saved yaw rotates the front toward world +X')
-    } finally { disposeObject(model) }
+    } finally { manager.dispose() }
   })
 }
 
-test('Orbit, Pan, Zoom, ViewCube and Reset preserve placed instrument geometry and saved graph transforms', () => {
+test('Orbit, Pan, Zoom, ViewCube and Reset preserve placed instrument geometry and native transforms', () => {
   let frameId = 0
   const frames = new Map<number, FrameRequestCallback>()
   const manager = createSceneManager({
@@ -49,19 +52,17 @@ test('Orbit, Pan, Zoom, ViewCube and Reset preserve placed instrument geometry a
     requestFrame(callback) { frames.set(++frameId, callback); return frameId },
     cancelFrame(id) { frames.delete(id) },
   })
-  const graph: CircuitGraph = {
-    schema_version: '1.0', circuit_id: 'orientation', connections: [],
-    modules: [
-      { id: 'SCOPE', type: 'OSCILLOSCOPE', position: { x: -4, y: 0, z: 2 }, rotation: 90 },
-      { id: 'FG', type: 'GENERATOR', position: { x: 4, y: 0.25, z: -2 }, rotation: 225 },
-    ],
-  }
+  const placements = [
+    nativePlacement('SCOPE', 'OSCILLOSCOPE', [-4, 0, 2], 90),
+    nativePlacement('FG', 'GENERATOR', [4, .25, -2], 225),
+  ]
   const flush = () => { const pending = [...frames.values()]; frames.clear(); pending.forEach(callback => callback(0)) }
   try {
-    manager.resize(1000, 700); manager.syncGraph(graph); flush()
-    const serialized = JSON.stringify(graph)
+    manager.resize(1000, 700); manager.showAssemblyPlacements(placements, []); flush()
+    const serialized = JSON.stringify(placements)
     const snapshots = new Map<Object3D, number[]>()
-    for (const model of manager.models.values()) model.traverse(node => snapshots.set(node, node.matrixWorld.toArray()))
+    const assembly = manager.scene.getObjectByName('native-assembly')!
+    assembly.traverse(node => snapshots.set(node, node.matrixWorld.toArray()))
     const actions = [
       () => manager.orbit(73, 16),
       () => manager.pan(2, -3),
@@ -74,7 +75,7 @@ test('Orbit, Pan, Zoom, ViewCube and Reset preserve placed instrument geometry a
       const previousCamera = manager.camera.matrixWorld.clone()
       action(); flush()
       assert.equal(manager.camera.matrixWorld.equals(previousCamera), false, 'navigation changes the camera')
-      assert.equal(JSON.stringify(graph), serialized, 'navigation preserves saved module transforms')
+      assert.equal(JSON.stringify(placements), serialized, 'navigation preserves native placement transforms')
       for (const [node, matrix] of snapshots) assert.deepEqual(node.matrixWorld.toArray(), matrix, `${node.name} retains its world transform`)
     }
   } finally { manager.dispose() }

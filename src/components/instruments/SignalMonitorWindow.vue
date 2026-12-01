@@ -2,24 +2,18 @@
 import { computed, onBeforeUnmount, watch } from 'vue'
 import { useInstrumentStore } from '../../stores/lab/instrument'
 import { instrumentThemeStyle } from '../../data/instrumentVisuals'
-import { useExperimentStore } from '../../stores/lab/experiment'
-import { useCircuitStore } from '../../stores/documents/circuit'
-import { useStationStore } from '../../stores/lab/station'
+import { useExecutionCommands } from '../../composables/lab/useExecutionCommands'
 import { digitalTrace, formatTime } from '../../services/captures/waveform'
 const instrument = useInstrumentStore()
-const experiment=useExperimentStore(), circuit=useCircuitStore(), station=useStationStore()
+const commands=useExecutionCommands(true)
 const capture=computed(()=>instrument.capture?.available?instrument.capture:null)
 watch(()=>instrument.captureMetadata,()=>{void instrument.ensureCaptureLoaded()},{immediate:true})
 onBeforeUnmount(()=>instrument.cancelCaptureLoad())
 const captureStatus=computed(()=>capture.value?capture.value.source+' · CAPTURED':instrument.captureLoading?'LOADING CAPTURE':instrument.captureError?'CAPTURE ERROR':instrument.captureMetadata&&!instrument.captureMetadata.available?'CAPTURE UNAVAILABLE':'NO CAPTURE SOURCE')
 const traces=computed(()=>instrument.monitor.channels.map((signal,index)=>({signal,...digitalTrace(capture.value?.samples??[],signal,capture.value?.duration_ns??0,index)})))
-const canRun=computed(()=>station.canExecute&&!experiment.busy&&(station.mode==='simulation'?!!circuit.graph:!!experiment.assignmentId))
-async function runStop(){
- if(experiment.canStop)return experiment.stop()
- if(!canRun.value)return false
- try{const configuration=instrument.preRunConfiguration(station.executionTarget!.capabilities!);instrument.configurationError=null;return experiment.run(circuit.graph,station.executionTarget,configuration.capture_config,undefined,configuration)}
- catch(error){instrument.configurationError=error instanceof Error?error.message:'Instrument configuration is invalid.';return false}
-}
+const primaryLabel=computed(()=>commands?.primaryLabel.value ?? 'Run')
+const disabled=computed(()=>commands?.primaryDisabled.value ?? true)
+const controlHint=computed(()=>disabled.value ? commands?.blockedReason.value ?? 'Capture is not connected' : 'Use the selected lab execution')
 const rowCount = computed(() => Math.max(4, instrument.monitor.channels.length))
 const plotHeight = computed(() => Math.max(200, rowCount.value * 36))
 </script>
@@ -27,11 +21,11 @@ const plotHeight = computed(() => Math.max(200, rowCount.value * 36))
   <div class="logic-instrument" :style="instrumentThemeStyle">
     <div class="logic-analyzer">
       <header class="logic-header"><div><span class="logic-device">DIGITAL / 01</span><h2>Logic Analyzer</h2></div><div class="logic-status"><span>{{ captureStatus }}</span><span>Trigger <b>—</b></span></div></header>
-      <fieldset :disabled="!canRun && !experiment.canStop" class="logic-controls" aria-label="Logic analyzer controls" :title="canRun ? 'Run using backend lifecycle' : 'Capture is not connected'">
-        <legend class="visually-hidden">{{ canRun || experiment.canStop ? 'Capture controls' : 'Capture controls unavailable' }}</legend>
+      <fieldset :disabled="disabled" class="logic-controls" aria-label="Logic analyzer controls" :title="controlHint">
+        <legend class="visually-hidden">{{ disabled ? 'Capture controls unavailable' : 'Capture controls' }}</legend>
         <label>Time Base<select v-model="instrument.monitor.timeScale" disabled title="Use capture duration in Inspector"><option>1 ms</option></select></label>
         <label>Trigger<select disabled title="Trigger acquisition is unavailable"><option>Not configured</option></select></label>
-        <button type="button" :aria-label="experiment.canStop ? 'Stop' : 'Run'" @click="runStop"><span aria-hidden="true">{{ experiment.canStop ? '■' : '▶' }}</span> {{ experiment.canStop ? 'Stop' : 'Run' }}</button>
+        <button type="button" :aria-label="primaryLabel" @click="commands?.primaryAction()"><span aria-hidden="true">{{ primaryLabel === 'Stop' ? '■' : '▶' }}</span> {{ primaryLabel }}</button>
       </fieldset>
       <p v-if="instrument.configurationError" role="alert">{{ instrument.configurationError }}</p>
       <div class="logic-capture">

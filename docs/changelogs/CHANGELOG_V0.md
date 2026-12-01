@@ -8,6 +8,9 @@
 
 ### Fixed
 
+- Keep mounted parts and annotations in place when deleting a breadboard in native assembly. Undo restores the original mounts and wiring.
+- Clear pending Inspector validation when the committed native source changes.
+- Apply the latest selected projection file to the current native schematic and discard reads from previous file or document selections.
 - Build Windows CI inputs from the frozen Foundation Contracts revision and its relocated artifact allocator package.
 
 ### Added

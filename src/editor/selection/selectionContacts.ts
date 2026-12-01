@@ -1,12 +1,12 @@
-import type { CircuitModule, Point3 } from '../../types/circuit'
+import type { ComponentPose, Point3 } from '../../types/circuit'
 import { getBreadboardTopology } from '../../electrical/connectivity/BreadboardTopology'
 import { resolveEndpoint } from '../../electrical/connectivity/endpoints'
 import { moduleLocalToWorld, moduleWorldPose } from '../../electrical/mounting/modulePose'
 
 export const selectionPoint = (position: readonly number[]): Point3 => ({ x: position[0], y: position[1], z: position[2] })
-export const selectionModulePosition = (module: CircuitModule): Point3 => ({ x: module.position?.x ?? 0, y: module.position?.y ?? 0, z: module.position?.z ?? 0 })
+export const selectionModulePosition = (module: ComponentPose): Point3 => ({ x: module.position?.x ?? 0, y: module.position?.y ?? 0, z: module.position?.z ?? 0 })
 
-export function clipboardContactWorld(modules: CircuitModule[], value: string) {
+export function clipboardContactWorld(modules: ComponentPose[], value: string) {
   const resolved = resolveEndpoint(modules, value)
   if (!resolved || resolved.endpoint.kind !== 'contact') throw new Error('Paste requires declared breadboard contacts; component ports cannot be guessed.')
   const contactId = resolved.endpoint.contactId

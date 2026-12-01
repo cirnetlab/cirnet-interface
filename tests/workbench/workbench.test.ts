@@ -1,12 +1,17 @@
-import { beforeEach, test } from 'node:test'
+import { beforeEach, test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { createPinia, setActivePinia } from 'pinia'
+import { readFile } from 'node:fs/promises'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { workspaceRoutes } from '../../src/router/routes'
-import { useCircuitStore } from '../../src/stores/documents/circuit'
+import { useNativeWorkbench } from '../../src/composables/workbench/useNativeWorkbench'
+import type { DesignEdit } from '../../src/components/workbench/execution/nativeDesign'
 import { useWorkspaceStore } from '../../src/stores/workbench/workspace'
 import { useUiStore } from '../../src/stores/workbench/ui'
-import { parseCircuitFile } from '../../src/services/files/circuitFile'
+import { loadSfc, dispatch } from '../helpers/vueSfc'
+import { deferred } from '../helpers/capture'
+import { mockBrowserFetch, nativeTarget, projection } from '../application/nativeProjectFixtures'
+import { flushProjectView, mountProjectView } from '../application/nativeRecoveryFixtures'
 
 beforeEach(() => setActivePinia(createPinia()))
 
@@ -66,8 +71,6 @@ test('duplicate layout notifications retain viewport identities and floating-win
   assert.notEqual(ui.viewport, viewport)
   assert.ok(window.x + window.width <= 320 && window.y + window.height <= 200)
 })
-const valid = () => ({ schema_version: '1.0', circuit_id: 'example', modules: [{ id: 'U1', type: '74HC08' }], connections: [], metadata: { name: 'AND lab' } })
-
 test('root and resource addresses remain navigable while obsolete redirects are retired', async () => {
   const router = createRouter({ history: createMemoryHistory(), routes: workspaceRoutes })
   await router.push('/')
@@ -124,29 +127,30 @@ test('component collapse closes the palette and restores an independent, closed 
   assert.equal(ui.activeRibbonGroup, 'structure')
 })
 
-test('collapsing either toolbar preserves circuit history, selection and the editing mode', () => {
-  const ui = useUiStore()
-  const circuit = useCircuitStore()
-  const workspace = useWorkspaceStore()
-  circuit.importGraph(parseCircuitFile(JSON.stringify(valid())))
-  circuit.markSaved()
+test('collapsing either toolbar preserves native selection, editing mode and command ownership', () => {
+  const ui = useUiStore(), workspace = useWorkspaceStore(), native = useNativeWorkbench()
+  const schematic = { kind: 'schematic' as const, sheets: [], symbols: [], points: [], wires: [] }
+  const edits: DesignEdit[] = []
+  native.setSchematic('drawing', schematic, edit => edits.push(edit))
+  native.selectSavedCircuit({ documentId: 'remote-circuit', revision: 6, graph: projection() })
+  ui.selectEditor('schematic')
   workspace.setTool('wire')
   workspace.selectModule('U1')
-  workspace.pendingPort = 'U1.A'
   workspace.setZoom(125)
-  const graph = JSON.stringify(circuit.$state)
-  const editing = JSON.stringify(workspace.$state)
+  const tools = JSON.stringify(workspace.$state)
   for (let i = 0; i < 2; i++) {
     ui.toggleToolsSidebar()
     ui.toggleComponentToolbar()
-    assert.equal(JSON.stringify(circuit.$state), graph)
-    assert.equal(JSON.stringify(workspace.$state), editing)
+    assert.equal(native.nativeSchematic.value, schematic)
+    assert.equal(native.nativeDocumentId.value, 'drawing')
+    assert.equal(native.savedCircuit.value?.revision, 6)
+    assert.equal(ui.activeEditor, 'schematic')
+    assert.equal(JSON.stringify(workspace.$state), tools)
   }
-  workspace.armPlacement('RESISTOR')
-  ui.toggleComponentToolbar()
-  ui.toggleToolsSidebar()
-  assert.equal(workspace.placementType, 'RESISTOR')
-  assert.equal(JSON.stringify(circuit.$state), graph)
+  assert.deepEqual(edits, [])
+  const edit: DesignEdit = { kind: 'set_initial_input', instance: 'U1', pin: 'A', value: 'high' }
+  native.applySchematicEdit(edit)
+  assert.deepEqual(edits, [edit])
 })
 
 test('drawer sizes are fixed across collapse and follow only the tools responsive breakpoint', () => {
@@ -210,54 +214,6 @@ test('drag and viewport shrink keep every window and its controls inside the wor
   assert.ok(window.width > 320)
 })
 
-test('local file parsing rejects malformed graphs before any draft or history change', () => {
-  const store = useCircuitStore()
-  store.createDraft('Keep me')
-  const snapshot = JSON.stringify(store.drafts)
-  for (const bad of ['{', '[]', '{}', JSON.stringify({ ...valid(), modules: [{}] }), JSON.stringify({ ...valid(), modules: [{ id: 'A', type: 'LED', position: { x: 'bad', y: 0 } }] }), JSON.stringify({ ...valid(), connections: [{ source: 'not-a-port', destination: 'U1.A' }] })]) {
-    assert.throws(() => store.importGraph(parseCircuitFile(bad)))
-    assert.equal(JSON.stringify(store.drafts), snapshot)
-  }
-  assert.throws(() => parseCircuitFile(' '.repeat(2_000_001)), /large/i)
-})
-
-test('New, Open, Save, Undo and Redo preserve independent snapshots and clear redo branches', () => {
-  const store = useCircuitStore()
-  const first = store.createDraft('First')
-  store.markSaved()
-  assert.equal(store.dirty, false)
-  store.importGraph(parseCircuitFile(JSON.stringify(valid())))
-  assert.equal(store.current?.name, 'AND lab')
-  const exported = parseCircuitFile(store.exportGraph())
-  assert.equal(exported.modules[0].type, '74HC08')
-  store.renameCurrent('Edited')
-  assert.equal(store.dirty, true)
-  store.undo()
-  assert.equal(store.current?.name, 'AND lab')
-  store.redo()
-  assert.equal(store.current?.name, 'Edited')
-  store.undo()
-  store.renameCurrent('Branch')
-  assert.equal(store.canRedo, false)
-  store.undo()
-  store.undo()
-  assert.equal(store.activeId, first)
-  assert.equal(store.current?.name, 'First')
-  assert.equal(store.dirty, false)
-})
-
-test('history is bounded and an undo invalidates old validation', () => {
-  const store = useCircuitStore()
-  store.createDraft()
-  for (let i = 0; i < 80; i++) store.renameCurrent(`Circuit ${i}`)
-  assert.equal(store.past.length, 50)
-  store.validationResult = { valid: true, code: 'VALID', message: 'Valid' }
-  store.validatedSnapshot = JSON.stringify(store.graph)
-  assert.ok(store.validation)
-  store.undo()
-  assert.equal(store.validation, null)
-})
-
 test('explicit window reactivation has a focus signal even when already on top', () => {
   const ui = useUiStore()
   ui.openWindow('component-info')
@@ -269,23 +225,195 @@ test('explicit window reactivation has a focus signal even when already on top',
   assert.equal(ui.windows[0].activation, reactivated)
 })
 
-test('a large valid imported graph can be saved and reopened within the same size limit', () => {
-  const store = useCircuitStore()
-  const graph = { schema_version: '1.0', circuit_id: 'large', modules: Array.from({ length: 20_000 }, (_, i) => ({ id: `R${i}`, type: 'RESISTOR', properties: { resistance: 1000 } })), connections: [] }
-  const input = JSON.stringify(graph)
-  assert.ok(new TextEncoder().encode(input).length < 2_000_000)
-  store.importGraph(parseCircuitFile(input))
-  const output = store.exportGraph()
-  assert.ok(new TextEncoder().encode(output).length <= 2_000_000)
-  assert.equal(parseCircuitFile(output).modules.length, 20_000)
+function setAuthoredInput(contents: string, value: string) {
+  const document = JSON.parse(contents)
+  document.payload.initial_inputs[0].value = value
+  return JSON.stringify(document)
+}
+
+async function mountNativeProject(context: TestContext) {
+  const fixture = await readFile('e2e/lab/fixtures/native-and/schematic.cirsch', 'utf8')
+  const alternate = JSON.stringify({ ...JSON.parse(fixture), id: 'alternate' })
+  const documents = new Map([['schematic', fixture], ['alternate', alternate]])
+  const operations: Record<string, unknown>[] = []
+  const revisions = new Map([['schematic', 1], ['alternate', 1]])
+  let generation = 1
+  const viewDesign = { kind: 'schematic' as const, sheets: [{ id: 'main', name: 'Main' }], symbols: [], points: [], wires: [] }
+  const resources = () => Object.fromEntries([...revisions].map(([id, revision]) => [id, 'native-' + id + '-' + revision]))
+  const basis = (id: string) => ({
+    manifest_revision: 'manifest-' + generation, document_revision: resources()[id], resource_revisions: resources(),
+  })
+  const summary = () => ({
+    project_id: 'local-project', name: 'Native project', manifest_revision: 'manifest-' + generation,
+    documents: [...documents.keys()].map(id => ({ id, kind: 'schematic', title: id, links: [] })),
+  })
+  const snapshot = (id: string) => ({ ...basis(id), contents: documents.get(id), design: viewDesign })
+  function commit(id: string, bytes: string) {
+    documents.set(id, bytes)
+    revisions.set(id, revisions.get(id)! + 1)
+    generation++
+  }
+  mockBrowserFetch(context, async (url, options) => {
+    assert.equal(String(url), 'http://127.0.0.1:18173/project')
+    const request = JSON.parse(String(options?.body))
+    operations.push(request)
+    if (request.action === 'open') return Response.json(summary())
+    if (request.action === 'read') {
+      assert.ok(documents.has(request.id))
+      return Response.json(snapshot(request.id))
+    }
+    if (request.action === 'edit_design') {
+      assert.deepEqual(request.basis, basis(request.id))
+      assert.equal(request.edit.kind, 'set_initial_input')
+      commit(request.id, setAuthoredInput(documents.get(request.id)!, request.edit.value))
+      return Response.json({ project: summary(), document: snapshot(request.id) })
+    }
+    if (request.action === 'save') {
+      assert.deepEqual(request, { action: 'save', id: request.id, ...basis(request.id), contents: request.contents })
+      commit(request.id, request.contents)
+      return Response.json(summary())
+    }
+    if (request.action === 'import_projection') {
+      const { schematic, graph } = request
+      assert.equal(request.manifest_revision, basis(schematic).manifest_revision)
+      assert.equal(request.document_revision, basis(schematic).document_revision)
+      if (graph === JSON.stringify(projection())) {
+        commit(schematic, setAuthoredInput(documents.get(schematic)!, 'low'))
+        return Response.json(summary())
+      }
+      return Response.json({ code: 'INVALID_PROJECTION', message: 'Invalid native projection.' }, { status: 422 })
+    }
+    throw new Error('Unexpected native project request')
+  })
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  const native = useNativeWorkbench()
+  const panel = await loadSfc('components/workbench/execution/NativeProjectPanel.vue')
+  const originalDocument = Object.getOwnPropertyDescriptor(globalThis, 'Document')
+  const originalShadowRoot = Object.getOwnPropertyDescriptor(globalThis, 'ShadowRoot')
+  Object.defineProperties(globalThis, {
+    Document: { configurable: true, value: class Document {} },
+    ShadowRoot: { configurable: true, value: class ShadowRoot {} },
+  })
+  const view = mountProjectView(panel, pinia, { locked: false, main: true })
+  context.after(() => {
+    view.app.unmount()
+    if (originalDocument) Object.defineProperty(globalThis, 'Document', originalDocument)
+    else Reflect.deleteProperty(globalThis, 'Document')
+    if (originalShadowRoot) Object.defineProperty(globalThis, 'ShadowRoot', originalShadowRoot)
+    else Reflect.deleteProperty(globalThis, 'ShadowRoot')
+  })
+  const click = async (label: string) => {
+    const button = view.button(label)
+    assert.ok(button)
+    assert.equal(Boolean(button.props.disabled), false)
+    dispatch(button, 'onClick')
+    await flushProjectView()
+  }
+  const choose = async (id: string) => {
+    dispatch(view.find('select', 'aria-label', 'Native document'), 'onChange', id)
+    await flushProjectView()
+  }
+  view.input(view.find('input', 'type', 'password'), nativeTarget.token)
+  await click('Open native project')
+  await choose('schematic')
+  return { documents, operations, fixture, alternate, native, view, click, choose }
+}
+
+test('native Undo and Redo commit independent revisions and a new native edit drops the redo branch', async context => {
+  const { native, documents, operations, view, click, choose, fixture, alternate } = await mountNativeProject(context)
+  const edit = async (value: 'high' | 'low') => {
+    native.applySchematicEdit({ kind: 'set_initial_input', instance: 'P', pin: 'sense', value })
+    await flushProjectView()
+  }
+  await edit('low')
+  const changed = setAuthoredInput(fixture, 'low')
+  assert.equal(documents.get('schematic'), changed)
+  await click('Undo native edit')
+  assert.equal(documents.get('schematic'), fixture)
+  await click('Redo native edit')
+  assert.equal(documents.get('schematic'), changed)
+  await click('Undo native edit')
+  await edit('low')
+  assert.equal(view.button('Redo native edit')?.props.disabled, true)
+  await choose('alternate')
+  assert.equal(view.button('Undo native edit')?.props.disabled, true)
+  assert.equal(native.nativeDocumentId.value, 'alternate')
+  assert.equal(documents.get('alternate'), alternate)
+  await choose('schematic')
+  assert.equal(documents.get('schematic'), changed)
+  assert.equal(operations.filter(request => request.action === 'edit_design').length, 2)
+  assert.equal(operations.filter(request => request.action === 'save').length, 3)
 })
 
-test('export refuses a metadata-expanded file above the limit without marking it saved', () => {
-  const store = useCircuitStore()
-  const graph = { ...valid(), metadata: { name: 'A', padding: '' } }
-  graph.metadata.padding = 'x'.repeat(2_000_000 - JSON.stringify(graph).length - 5)
-  store.importGraph(parseCircuitFile(JSON.stringify(graph)))
-  store.renameCurrent('A much longer project title')
-  assert.throws(() => store.exportGraph(), /large/i)
-  assert.equal(store.dirty, true)
+test('native graphical history bounds the number of undoable project transactions', async context => {
+  const { native, view, operations, fixture, documents, click } = await mountNativeProject(context)
+  for (let index = 0; index < 10; index++) {
+    native.applySchematicEdit({
+      kind: 'set_initial_input', instance: 'P', pin: 'sense', value: index % 2 === 0 ? 'low' : 'high',
+    })
+    await flushProjectView()
+  }
+  assert.equal(operations.filter(request => request.action === 'edit_design').length, 10)
+  for (let index = 0; index < 8; index++) await click('Undo native edit')
+  assert.equal(view.button('Undo native edit')?.props.disabled, true)
+  assert.equal(operations.filter(request => request.action === 'save').length, 8)
+  assert.equal(documents.get('schematic'), setAuthoredInput(fixture, 'high'))
+})
+
+test('the native File command preserves the drawing when a projection is malformed or exceeds its size limit', async context => {
+  const { documents, operations, view, fixture } = await mountNativeProject(context)
+  const input = view.find('input', 'type', 'file')
+  const change = input.props.onChange as (event: { target: { files: File[]; value: string } }) => void
+  const upload = async (contents: string) => {
+    change({ target: { files: [new File([contents], 'projection.json')], value: 'projection.json' } })
+    await flushProjectView()
+  }
+  await upload(' '.repeat(2_000_001))
+  assert.match(view.text(), /size limit/)
+  assert.equal(operations.some(request => request.action === 'import_projection'), false)
+  assert.equal(documents.get('schematic'), fixture)
+
+  await upload('{')
+  assert.match(view.text(), /Invalid native projection/)
+  assert.equal(documents.get('schematic'), fixture)
+  await upload(JSON.stringify(projection()))
+  assert.match(view.text(), /Schematic updated from the projection/)
+  assert.equal(documents.get('schematic'), setAuthoredInput(fixture, 'low'))
+  assert.equal(operations.filter(request => request.action === 'import_projection').length, 2)
+})
+
+test('a newer native file selection wins while the previous file contents are still pending', async context => {
+  const { documents, operations, view, fixture } = await mountNativeProject(context)
+  const change = view.find('input', 'type', 'file').props.onChange as (event: unknown) => void
+  const previous = deferred<string>()
+  const older = { files: [{ size: 10, text: () => previous.promise }], value: 'older.json' }
+  const graph = JSON.stringify(projection())
+  const newer = { files: [{ size: graph.length, text: async () => graph }], value: 'newer.json' }
+  change({ target: older })
+  change({ target: newer })
+  await flushProjectView()
+  assert.equal(older.value, '')
+  assert.equal(newer.value, '')
+  const committed = operations.filter(request => request.action === 'import_projection')
+  assert.equal(committed.length, 1)
+  assert.equal(committed[0].graph, graph)
+  assert.equal(documents.get('schematic'), setAuthoredInput(fixture, 'low'))
+  previous.resolve('{')
+  await flushProjectView()
+  assert.equal(operations.filter(request => request.action === 'import_projection').length, 1)
+  assert.match(view.text(), /Schematic updated from the projection/)
+})
+
+test('switching native drawings invalidates a pending projection read without writing either drawing', async context => {
+  const { documents, operations, view, fixture, alternate, choose } = await mountNativeProject(context)
+  const change = view.find('input', 'type', 'file').props.onChange as (event: unknown) => void
+  const read = deferred<string>()
+  change({ target: { files: [{ size: 100, text: () => read.promise }], value: 'pending.json' } })
+  await choose('alternate')
+  read.resolve(JSON.stringify(projection()))
+  await flushProjectView()
+  assert.equal(operations.some(request => request.action === 'import_projection'), false)
+  assert.equal(documents.get('schematic'), fixture)
+  assert.equal(documents.get('alternate'), alternate)
 })

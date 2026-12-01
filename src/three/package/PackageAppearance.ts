@@ -1,7 +1,7 @@
 import { Group, Mesh, MeshPhysicalMaterial, MeshStandardMaterial } from 'three'
 import { engineeringInput, fiveBandResistorCode } from '../../data/componentProperties'
 import type { PartDefinition } from '../../data/partCatalog'
-import type { CircuitModule } from '../../types/circuit'
+import type { ComponentAppearance } from '../scene/SceneContent'
 import { darkLedResinColor, ledResinAbsorptionColor, RESISTOR_BAND_COLORS } from './PackageMaterials'
 import { updatePackageMarking } from './PackageMarking'
 import { updatePackageLeads } from './PackageLeads'
@@ -22,7 +22,7 @@ function capacitanceLabel(value: number) {
 
 /** Paint edits retain all geometry. Explicit lead edits replace only the owned
  * sweeps and move body artwork; placement and electrical target identities stay. */
-export function updatePackageAppearance(group: Group, module: CircuitModule, part: PartDefinition): void {
+export function updatePackageAppearance(group: Group, module: ComponentAppearance, part: PartDefinition): void {
   if (!canUpdatePackageAppearance(part)) return
   const properties = { ...part.editor.defaults, ...module.properties }
   if (part.editorType === 'GENERIC_LED') {

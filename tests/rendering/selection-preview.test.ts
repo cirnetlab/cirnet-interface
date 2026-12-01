@@ -1,12 +1,13 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { Group, Mesh, MeshStandardMaterial, Vector3, type Object3D } from 'three'
-import type { CircuitConnection, CircuitGraph, WireIdentity } from '../../src/types/circuit'
+import type { WirePresentation, WireIdentity } from '../../src/types/circuit'
+import type { RenderFixture } from '../helpers/renderFixture'
 import { createSceneManager } from '../../src/three/scene/SceneManager'
 import { createSelectionPreview } from '../../src/three/selection/SelectionPreview'
 
 function fixture() {
-  const wire = (source: string, destination: string, layer: number, anchors: [number, number][]): CircuitConnection => ({
+  const wire = (source: string, destination: string, layer: number, anchors: [number, number][]): WirePresentation => ({
     source: `BB.contact:terminal:A:${source}`, destination: `BB.contact:terminal:J:${destination}`,
     metadata: { wireVisual: { version: 1, color: '#8656a8', routeMode: 'FREE', thickness: .052, layer,
       controlPoints: anchors.map(([x, z]) => ({ space: 'world', position: { x, y: .8, z } })),
@@ -15,10 +16,10 @@ function fixture() {
   const base = wire('01', '63', 0, [[-3, 0], [3, 0]])
   const first = wire('20', '20', 1, [[-1, -1], [-1, 1]])
   const second = wire('40', '40', 2, [[1, -1], [1, 1]])
-  const candidate: CircuitGraph = { schema_version: '1.1', circuit_id: 'preview-layout', modules: [
+  const candidate: RenderFixture = { components: [
     { id: 'BB', type: 'BREADBOARD', position: { x: 0, y: 0, z: 0 } },
     { id: 'COPY', type: 'CLOCK', position: { x: 0, y: 0, z: 3.6 }, rotation: 0, properties: { frequency_hz: 1000 } },
-  ], connections: [base, first, second] }
+  ], wires: [base, first, second] }
   return { candidate, base, first, second, selection: { moduleIds: ['COPY'], wires: [first, second] } }
 }
 
@@ -43,9 +44,9 @@ test('selected ghost wires retain committed crossing geometry while unselected c
   const preview = createSelectionPreview(), actual = scene(), filtered = scene()
   const before = JSON.stringify(candidate)
   try {
-    actual.syncGraph(candidate)
-    filtered.syncGraph({ ...candidate, connections: [first, second] })
-    preview.show(candidate, selection, true)
+    actual.syncScene(candidate.components, candidate.wires)
+    filtered.syncScene(candidate.components, [first, second])
+    preview.show(candidate.components, candidate.wires, selection, true)
     assert.equal(wireMesh(preview.root, base).visible, false, 'committed context affects layout without appearing in the ghost')
     for (const wire of [first, second]) {
       const ghost = wireMesh(preview.root, wire), committed = wireMesh(actual.wires, wire), missingContext = wireMesh(filtered.wires, wire)
@@ -60,18 +61,18 @@ test('selected ghost wires retain committed crossing geometry while unselected c
 
 test('selection ghosts do not register models or alter committed picking and wire records', () => {
   const { candidate, base, selection } = fixture(), manager = scene(), preview = createSelectionPreview()
-  const committed: CircuitGraph = { ...candidate, modules: candidate.modules.filter(module => module.id !== 'COPY'), connections: [base] }
+  const committed: RenderFixture = { ...candidate, components: candidate.components.filter(module => module.id !== 'COPY'), wires: [base] }
   const before = JSON.stringify(committed)
   try {
-    manager.syncGraph(committed)
+    manager.syncScene(committed.components, committed.wires)
     const point = manager.project(new Vector3(0, 0, 3.6))
     assert.equal(manager.pick(point.x, point.y), null)
-    preview.show(candidate, selection, true); manager.scene.add(preview.root)
+    preview.show(candidate.components, candidate.wires, selection, true); manager.scene.add(preview.root)
     assert.equal(preview.root.userData.ignorePick, true)
     assert.deepEqual([...manager.models.keys()], ['BB'])
     assert.equal(manager.wires.children.length, 1)
     assert.equal(manager.pick(point.x, point.y), null, 'visible ghost bodies remain outside committed picking')
-    assert.equal(manager.wireRoute(selection.wires[0]), null, 'ghost connections stay outside committed routing records')
+    assert.equal(manager.wireRoute(selection.wires[0]), null, 'ghost wires stay outside committed routing records')
     assert.equal(JSON.stringify(committed), before)
   } finally { preview.dispose(); manager.dispose() }
 })
@@ -80,7 +81,7 @@ test('pose and validity updates reuse ghost geometry and clear releases owned mo
   const { candidate, first, selection } = fixture(), preview = createSelectionPreview(), parent = new Group()
   parent.add(preview.root)
   try {
-    preview.show(candidate, selection, true)
+    preview.show(candidate.components, candidate.wires, selection, true)
     const model = preview.root.children.find(child => child.userData.id === 'COPY') as Group
     assert.ok(model)
     const body = model.children.find(child => child instanceof Mesh && child.userData.selectionSurface) as Mesh
@@ -90,8 +91,8 @@ test('pose and validity updates reuse ghost geometry and clear releases owned mo
     geometry.addEventListener('dispose', () => modelDisposals++)
     material.addEventListener('dispose', () => materialDisposals++)
     wireGeometry.addEventListener('dispose', () => wireDisposals++)
-    const moved: CircuitGraph = { ...candidate, modules: candidate.modules.map(module => module.id === 'COPY' ? { ...module, position: { x: 1, y: .25, z: 3 }, rotation: 90 } : module) }
-    preview.show(moved, selection, false)
+    const moved: RenderFixture = { ...candidate, components: candidate.components.map(module => module.id === 'COPY' ? { ...module, position: { x: 1, y: .25, z: 3 }, rotation: 90 } : module) }
+    preview.show(moved.components, moved.wires, selection, false)
     assert.equal(preview.root.children.find(child => child.userData.id === 'COPY'), model)
     assert.equal(body.geometry, geometry); assert.equal(wire.geometry, wireGeometry)
     assert.deepEqual(model.position.toArray(), [1, .25, 3]); assert.equal(model.rotation.y, Math.PI / 2)

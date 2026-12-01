@@ -5,9 +5,8 @@ import OscilloscopeWindow from '../instruments/OscilloscopeWindow.vue'
 import GeneratorWindow from '../instruments/GeneratorWindow.vue'
 import PowerSupplyWindow from '../instruments/PowerSupplyWindow.vue'
 import SignalMonitorWindow from '../instruments/SignalMonitorWindow.vue'
-import ComponentInfoWindow from '../editor/ComponentInfoWindow.vue'
 import InspectorWindow from '../editor/InspectorWindow.vue'
-import HexEditorWindow from '../editor/HexEditorWindow.vue'
+import HexEditorWindow from '../workbench/execution/NativeMemoryWindow.vue'
 import ProjectManagerWindow from '../lab/ProjectManagerWindow.vue'
 import AssignmentWindow from '../lab/AssignmentWindow.vue'
 import ExperimentHistoryWindow from '../lab/ExperimentHistoryWindow.vue'
@@ -16,7 +15,6 @@ const bodies = { assignments:AssignmentWindow,history:ExperimentHistoryWindow,pr
 </script>
 <template>
   <div class="floating-window-manager" aria-label="Workspace windows">
-    <ComponentInfoWindow />
     <template v-for="window in ui.windows" :key="window.kind">
       <FloatingWindow v-if="window.kind === 'inspector' || (window.open && window.kind !== 'component-info')"
         :hidden="window.kind === 'inspector' && !ui.propertiesOpen" :window="window" :docked="window.kind === 'inspector'">

@@ -1,12 +1,12 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { Mesh, Vector3 } from 'three'
-import { nextTick } from 'vue'
+import { Matrix4, Mesh, Vector3 } from 'three'
 import { buildComponent, disposeObject } from '../../src/three/ComponentModel'
 import { getDefinition } from '../../src/data/editorCatalog'
-import { getPartForType } from '../../src/data/partCatalog'
-import { wireHarness } from '../helpers/wireHarness'
-import { parseCircuitFile } from '../../src/services/files/circuitFile'
+import { getPartForType, MM_TO_WORLD } from '../../src/data/partCatalog'
+import { createSceneManager } from '../../src/three/scene/SceneManager'
+import type { AssemblyPlacementView } from '../../src/three/scene/AssemblyScene'
+import { defaultWireVisual } from '../../src/wires/presentation/wireVisual'
 import { supplyControlValue } from '../../src/three/instruments/PowerSupplyModel'
 
 test('DC source dispatch restores the detailed Structure assembly without changing its electrical identity', () => {
@@ -26,16 +26,30 @@ test('DC source dispatch restores the detailed Structure assembly without changi
   } finally { disposeObject(model) }
 })
 
-test('DC source binding post openings and picking share the detailed supply anchors after rotation without changing pins', async () => {
-  const h = wireHarness()
+function view(id: string, position: [number, number, number], degrees = 0): AssemblyPlacementView {
+  const matrix = new Matrix4().makeRotationY(degrees * Math.PI / 180).elements
+  return { id, type: 'DC_SUPPLY', position: position.map(axis => axis / MM_TO_WORLD) as [number, number, number],
+    transform: [matrix[0], matrix[4], matrix[8], matrix[1], matrix[5], matrix[9], matrix[2], matrix[6], matrix[10]] }
+}
+function scene() {
+  const manager = createSceneManager({ renderer: { setSize() {}, render() {}, dispose() {} },
+    requestFrame: () => 1, cancelFrame() {} })
+  manager.resize(1100, 700)
+  return manager
+}
+
+test('DC source binding post openings and picking share the detailed supply anchors after native rotation', () => {
+  const manager = scene(), id = 'PS'
+  const placement = view(id, [2, .3, -1], 35), original = JSON.stringify(placement)
   try {
-    const id = h.circuit.placeModule('DC_SUPPLY', { x: 2, y: .3, z: -1 })
-    h.circuit.rotateModule(id, 35); await nextTick()
-    const model = h.manager.models.get(id)!
-    const original = JSON.stringify(h.circuit.graph)
+    manager.showAssemblyPlacements([placement], [])
+    const model = manager.scene.getObjectByName('native-assembly')!.children[0]!
     for (const [pin, x] of [['PLUS', -.048], ['MINUS', .744]] as const) {
       const anchor = new Vector3(x, .392, 1.867)
-      const endpoint = h.manager.endpointPosition(`${id}.${pin}`)!
+      const native = { kind: 'port' as const, instance: id, port: pin }
+      const key = JSON.stringify(native)
+      manager.registerAssemblyEndpoint(key, native)
+      const endpoint = manager.endpointPosition(key)!
       assert.ok(endpoint.distanceTo(model.localToWorld(anchor.clone())) < 1e-10)
       const opening = model.getObjectByName(`supply-socket-opening-${pin}`)
       assert.ok(opening, `visible ${pin} binding post opening`)
@@ -43,14 +57,14 @@ test('DC source binding post openings and picking share the detailed supply anch
       // The top camera is above the posts: a perspective ray through the solid
       // case from its rear must stay occluded, just like the original instrument.
       for (const view of [new Vector3(0, 12, 2), new Vector3(0, .8, 8), new Vector3(5, 7, 9)]) {
-        h.manager.camera.position.copy(model.localToWorld(view.clone()))
-        h.manager.camera.lookAt(model.localToWorld(new Vector3(0, .6, 0))); h.manager.camera.updateMatrixWorld()
-        const p = h.manager.project(endpoint)
-        assert.equal(h.manager.pickEndpoint(p.x, p.y)?.endpoint, `${id}.${pin}`, `visible post is reachable from ${view.toArray()}`)
+        manager.camera.position.copy(model.localToWorld(view.clone()))
+        manager.camera.lookAt(model.localToWorld(new Vector3(0, .6, 0))); manager.camera.updateMatrixWorld()
+        const p = manager.project(endpoint)
+        assert.deepEqual(manager.pickAssemblyEndpoint(p.x, p.y), native, `visible post is reachable from ${view.toArray()}`)
       }
     }
-    assert.equal(JSON.stringify(h.circuit.graph), original, 'rendering/picking never changes the graph')
-  } finally { h.dispose() }
+    assert.equal(JSON.stringify(placement), original)
+  } finally { manager.dispose() }
 })
 
 test('DC display reads canonical voltage before its old control alias and preserves legacy visual-only supply values', () => {
@@ -60,35 +74,34 @@ test('DC display reads canonical voltage before its old control alias and preser
   assert.equal(supplyControlValue({ voltage: 3.3, voltage_v: 9 }, 'voltage_v', 'POWER_SUPPLY'), 9)
 })
 
-test('DC voltage knob edits canonical voltage with live preview, one undo and intact saved source wires', async () => {
-  const h = wireHarness()
+test('DC voltage preview and saved native setpoints reuse the panel and keep the linked wire', () => {
+  const manager = scene(), id = 'PS'
+  const supply = { ...view(id, [0, 0, 0]), properties: { voltage: 5, current_limit_a: 0, power_on: true } }
+  const board = { id: 'power', type: 'BREADBOARD_100', position: [-6 / MM_TO_WORLD, 0, 0] as const }
   try {
-    h.workspace.setTool('select')
-    const id = h.circuit.placeModule('DC_SUPPLY', { x: 0, y: 0, z: 0 })
-    const board = h.circuit.placeModule('BREADBOARD_100', { x: -6, y: 0, z: 0 })
-    h.circuit.connectPorts(`${id}.PLUS`, `${board}.contact:rail:positive:01`)
-    await nextTick(); h.circuit.past = []
-    const model = h.manager.models.get(id)!, screen = model.getObjectByName('supply-display')!
+    manager.showAssemblyPlacements([supply, board], [])
+    const root = manager.scene.getObjectByName('native-assembly')!
+    const model = root.children[0]!, screen = model.getObjectByName('supply-display')!
+    const wire = { source: 'plus', destination: 'rail', metadata: { wireVisual: defaultWireVisual() } }
+    manager.syncAssemblyWires(new Map([
+      ['plus', { kind: 'port', instance: id, port: 'PLUS' }],
+      ['rail', { kind: 'contact', instance: board.id, contact: 'rail:positive:01' }],
+    ]), [wire])
+    manager.camera.position.copy(model.localToWorld(new Vector3(0, 1.5, 9)))
+    manager.camera.lookAt(model.localToWorld(new Vector3(0, 1.5, 0))); manager.camera.updateMatrixWorld()
     const knob = model.getObjectByName('supply-knob-0')!
-    h.manager.camera.position.copy(model.localToWorld(new Vector3(0, 1.5, 9)))
-    h.manager.camera.lookAt(model.localToWorld(new Vector3(0, 1.5, 0))); h.manager.camera.updateMatrixWorld()
-    const p = h.manager.project(knob.getWorldPosition(new Vector3()).add(new Vector3(0, 0, .11)))
-    assert.equal(h.manager.pick(p.x, p.y)?.kind, 'control')
-    h.editor.pointerDown(h.pointer(p.x, p.y)); h.editor.pointerMove(h.pointer(p.x, p.y - 20))
+    const p = manager.project(knob.getWorldPosition(new Vector3()).add(new Vector3(0, 0, .11)))
+    assert.deepEqual(manager.pickAssemblySupplyControl(p.x, p.y), { id, control: 'voltage_v' })
+    manager.previewAssemblySupplyControl(id, 'voltage_v', 6)
     assert.deepEqual(screen.userData.settings, [true, 6, null])
-    assert.equal(h.circuit.graph!.modules.find(m => m.id === id)!.properties!.voltage, 5)
-    h.editor.pointerUp(h.pointer(p.x, p.y - 20)); await nextTick()
-    assert.equal(h.circuit.graph!.modules.find(m => m.id === id)!.properties!.voltage, 6)
-    assert.equal(h.circuit.graph!.modules.find(m => m.id === id)!.properties!.voltage_v, undefined)
-    assert.equal(h.circuit.past.length, 1)
-    assert.ok(h.manager.models.get(id) === model)
-    assert.ok(model.getObjectByName('supply-display') === screen)
-    h.circuit.undo(); await nextTick(); assert.deepEqual(screen.userData.settings, [true, 5, null])
-    h.circuit.redo(); await nextTick(); assert.deepEqual(screen.userData.settings, [true, 6, null])
-    const reopened = parseCircuitFile(h.circuit.exportGraph())
-    assert.equal(reopened.modules.find(m => m.id === id)!.type, 'DC_SUPPLY')
-    assert.equal(reopened.modules.find(m => m.id === id)!.properties!.voltage, 6)
-    assert.deepEqual(reopened.connections, h.circuit.graph!.connections)
-    assert.ok(h.manager.wires.children.some(object => object instanceof Mesh))
-  } finally { h.dispose() }
+    assert.equal(supply.properties.voltage, 5)
+    manager.showAssemblyPlacements([supply, board], [])
+    assert.deepEqual(screen.userData.settings, [true, 5, null])
+    manager.showAssemblyPlacements([{ ...supply, properties: { ...supply.properties, voltage: 6 } }, board], [])
+    assert.equal(root.children[0], model)
+    assert.deepEqual(screen.userData.settings, [true, 6, null])
+    assert.ok(manager.wires.children.some(object => object instanceof Mesh))
+  } finally { manager.dispose() }
 })
+
+test.todo('releasing the 3D supply knob commits exactly one native setpoint and Undo/Redo preserves the physical link')

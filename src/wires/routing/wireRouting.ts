@@ -1,4 +1,4 @@
-import type { CircuitModule, Point3, WireControlPoint, WireIdentity, WireVisual } from '../../types/circuit'
+import type { ComponentPose, Point3, WireControlPoint, WireIdentity, WireVisual } from '../../types/circuit'
 import { getBreadboardContact, getBreadboardTopology } from '../../electrical/connectivity/BreadboardTopology'
 import { moduleLocalToWorld, worldToModuleLocal } from '../../electrical/mounting/modulePose'
 import { copyControlPoint } from '../presentation/wireVisual'
@@ -8,7 +8,7 @@ import { MM_TO_WORLD } from '../../data/partCatalog'
 import { wireCenterline } from './wireCenterline'
 
 export interface WireRouteEndpoint { endpoint: string; position: Point3; contactModuleId?: string }
-export interface WireRouteContext { endpoint(value: string): WireRouteEndpoint | null; modulePose(id: string): CircuitModule | null }
+export interface WireRouteContext { endpoint(value: string): WireRouteEndpoint | null; modulePose(id: string): ComponentPose | null }
 export type RoutePointKind = 'ENDPOINT' | 'TERMINAL_LEAD' | 'USER_ANCHOR' | 'GENERATED_ELBOW'
 export interface SemanticRoutePoint { position: Point3; kind: RoutePointKind; userIndex: number | null }
 export interface RouteHandle { index: number; position: Point3 }
@@ -40,7 +40,7 @@ export function ownedPoint(world: Point3, moduleId: string | null, context: Wire
 }
 export function wireBaseClearance(visual: WireVisual): number { return renderWireDiameter(visual) / 2 + WIRE_SURFACE_CLEARANCE }
 export function wireClearance(visual: WireVisual): number { return wireBaseClearance(visual) }
-export function snapWirePoint(point: Point3, module: CircuitModule | null, snap: boolean, bypass: boolean): WireControlPoint {
+export function snapWirePoint(point: Point3, module: ComponentPose | null, snap: boolean, bypass: boolean): WireControlPoint {
   const topology = module && getBreadboardTopology(module.type)
   const local = topology && module ? worldToModuleLocal(point, module) : { ...point }
   if (snap && !bypass) {

@@ -1,7 +1,7 @@
 /** Pure bounded authoring geometry. No mesh intersection creates an electrical bond. */
 import catalog from '@cirnet/contracts/data/flexibleMechanics.json' with { type: 'json' }
 import type {FlexibleMountV1,FlexibleMountV2,MechanicalAuthoringProfileV1} from '@cirnet/contracts/dto'
-import type {CircuitModule,Point3} from '../../types/circuit'
+import type {ComponentPose,Point3} from '../../types/circuit'
 import {getPartForType,getPartForModule,MM_TO_WORLD,packageLeadCollisionRadiusMm,type PartDefinition,type PinnedPartDescriptor} from '../../data/partCatalog'
 import {getBreadboardContact,getBreadboardTopology} from '../connectivity/BreadboardTopology'
 import {buildLeadPath,closestSegmentApproach,leadPathIntersectsItself,type LeadPath} from './leadPath'
@@ -29,7 +29,7 @@ export const transformPoint=(m:Matrix3,p:Point3):Point3=>({x:dotPoint(m[0],p),y:
 export const inverseTransformPoint=(m:Matrix3,p:Point3):Point3=>({x:m[0].x*p.x+m[1].x*p.y+m[2].x*p.z,y:m[0].y*p.x+m[1].y*p.y+m[2].y*p.z,z:m[0].z*p.x+m[1].z*p.y+m[2].z*p.z})
 const profiles=catalog.profiles as MechanicalAuthoringProfileV1[]
 export const getMechanicalProfile=(type:string,mount?:PinnedPartDescriptor|null)=>{const part=getPartForType(type,mount);return part?profiles.find(p=>p.packageId===part.package.id&&p.packageRevision===part.package.revision)??null:null}
-export const isFlexibleMount=(mount: CircuitModule['mount']):mount is FlexibleMount=>mount?.kind==='breadboard-flexible'
+export const isFlexibleMount=(mount: ComponentPose['mount']):mount is FlexibleMount=>mount?.kind==='breadboard-flexible'
 export const supportsFlexiblePlacement=(type:string)=>!!getMechanicalProfile(type)&&getPartForType(type)?.package.pins.length===2
 
 export function segmentDistance(a:Point3,b:Point3,c:Point3,d:Point3):number {
@@ -41,7 +41,7 @@ function entersBody(a:Point3,b:Point3,position:Point3,matrix:Matrix3,half:Point3
   const first=(-bound-start[axis])/delta,second=(bound-start[axis])/delta;lower=Math.max(lower,Math.min(first,second));upper=Math.min(upper,Math.max(first,second));if(lower>=upper)return false}
  return lower<upper&&upper>EPS&&lower<1-EPS
 }
-export function resolveFlexibleGeometry(module:CircuitModule,part:PartDefinition,board:CircuitModule):FlexibleGeometry {
+export function resolveFlexibleGeometry(module:ComponentPose,part:PartDefinition,board:ComponentPose):FlexibleGeometry {
  const mount=module.mount
  if(!isFlexibleMount(mount)||!((mount.version===1&&mount.geometryRevision===1)||(mount.version===2&&mount.geometryRevision===2)))throw Error('Unsupported flexible placement version.')
  const profile=getMechanicalProfile(module.type,mount),pkg=part.package
@@ -113,7 +113,7 @@ export function resolveFlexibleFootprint(
  return {position,matrix,half,profile,leads}
 }
 
-export function flexibleBodyEnvelope(module:CircuitModule,part:PartDefinition,board:CircuitModule):BodyEnvelope {
+export function flexibleBodyEnvelope(module:ComponentPose,part:PartDefinition,board:ComponentPose):BodyEnvelope {
  const geometry=resolveFlexibleGeometry(module,part,board),yaw=rotationMatrix({x:0,y:board.rotation??0,z:0})
  const center=addPoint({x:board.position?.x??0,y:board.position?.y??0,z:board.position?.z??0},transformPoint(yaw,geometry.position))
  const column=(axis:typeof axes[number])=>transformPoint(yaw,{x:geometry.matrix[0][axis],y:geometry.matrix[1][axis],z:geometry.matrix[2][axis]})
@@ -129,7 +129,7 @@ export function bodiesOverlap(a:BodyEnvelope,b:BodyEnvelope):boolean {
  return true
 }
 
-export function flexibleLeadsHitBody(module:CircuitModule,modules:CircuitModule[],other:BodyEnvelope):boolean {
+export function flexibleLeadsHitBody(module:ComponentPose,modules:ComponentPose[],other:BodyEnvelope):boolean {
  if(!isFlexibleMount(module.mount))return false
  const leads=worldLeadPaths(module,modules)
  return leadPathsHitBody(leads.paths,leads.radius,other)
@@ -138,24 +138,24 @@ function leadPathsIntersect(first:{paths:Point3[][];radius:number},second:{paths
  return leadSegmentsIntersect(pathSegments(first.paths,first.radius),pathSegments(second.paths,second.radius))
 }
 /** Preserve historical all-V1 scenes while new geometry respects existing wire obstacles. */
-export function flexibleLeadsIntersect(first:CircuitModule,second:CircuitModule,modules:CircuitModule[]):boolean {
+export function flexibleLeadsIntersect(first:ComponentPose,second:ComponentPose,modules:ComponentPose[]):boolean {
  if(!isFlexibleMount(first.mount)||!isFlexibleMount(second.mount)||(first.mount.version===1&&second.mount.version===1))return false
  return leadPathsIntersect(worldLeadPaths(first,modules),worldLeadPaths(second,modules))
 }
-function worldLeadPaths(module:CircuitModule,modules:CircuitModule[]):{radius:number;paths:Point3[][]}{
+function worldLeadPaths(module:ComponentPose,modules:ComponentPose[]):{radius:number;paths:Point3[][]}{
  const part=getPartForType(module.type,module.mount)!,board=modules.find(item=>item.id===module.mount!.boardId)!,geometry=resolveFlexibleGeometry(module,part,board)
  const yaw=rotationMatrix({x:0,y:board.rotation??0,z:0}),origin={x:board.position?.x??0,y:board.position?.y??0,z:board.position?.z??0}
  return{radius:packageLeadCollisionRadiusMm(part.package)*MM_TO_WORLD+Math.max(...geometry.leads.map(lead=>lead.path.sampleError)),paths:geometry.leads.map(lead=>lead.path.samples.map(p=>addPoint(origin,transformPoint(yaw,p))))}
 }
 const pathSegments=(paths:Point3[][],radius:number):RigidLeadSegment[]=>paths.flatMap(points=>points.slice(1).map((point,i)=>({start:points[i]!,end:point,radius})))
-function rigidModulePose(module:CircuitModule,modules:CircuitModule[]){
+function rigidModulePose(module:ComponentPose,modules:ComponentPose[]){
  if(isFlexibleMount(module.mount))throw Error('A rigid lead pose cannot use a flexible body frame.')
  let position:Point3={x:module.position?.x??0,y:module.position?.y??0,z:module.position?.z??0},yaw=module.rotation??0
  if(module.mount){const board=modules.find(item=>item.id===module.mount!.boardId);if(!board||board.mount)throw Error('Mount references a missing breadboard.');const rotation=rotationMatrix({x:0,y:board.rotation??0,z:0});position=addPoint({x:board.position?.x??0,y:board.position?.y??0,z:board.position?.z??0},transformPoint(rotation,module.mount.pose.position));yaw=(board.rotation??0)+module.mount.pose.rotation}
  return{position,matrix:rotationMatrix({x:0,y:yaw,z:0})}
 }
 /** The hidden body embed is absent from these canonical external segments. */
-export function moduleRigidLeadSegments(module:CircuitModule,modules:CircuitModule[]):RigidLeadSegment[]{
+export function moduleRigidLeadSegments(module:ComponentPose,modules:ComponentPose[]):RigidLeadSegment[]{
  const part=getPartForModule(module)
  if(!part||isFlexibleMount(module.mount)||!hasShapedRigidLeads(part))return[]
  const pose=rigidModulePose(module,modules),point=(p:Point3)=>addPoint(pose.position,transformPoint(pose.matrix,p))
@@ -172,7 +172,7 @@ export function moduleRigidLeadSegments(module:CircuitModule,modules:CircuitModu
  }
  return rigidPackageLeadSegments(part,insertion).map(segment=>({...segment,start:point(segment.start),end:point(segment.end)}))
 }
-function moduleLeadSegments(module:CircuitModule,modules:CircuitModule[]):RigidLeadSegment[]{
+function moduleLeadSegments(module:ComponentPose,modules:ComponentPose[]):RigidLeadSegment[]{
  if(!isFlexibleMount(module.mount))return moduleRigidLeadSegments(module,modules)
  const lead=worldLeadPaths(module,modules);return pathSegments(lead.paths,lead.radius)
 }
@@ -195,11 +195,11 @@ export function leadSegmentsHitBody(segments:RigidLeadSegment[],other:BodyEnvelo
  const matrix:Matrix3=[{x:other.axes[0].x,y:other.axes[1].x,z:other.axes[2].x},{x:other.axes[0].y,y:other.axes[1].y,z:other.axes[2].y},{x:other.axes[0].z,y:other.axes[1].z,z:other.axes[2].z}]
  return segments.some(segment=>entersBody(segment.start,segment.end,other.center,matrix,{x:other.half.x+segment.radius,y:other.half.y+segment.radius,z:other.half.z+segment.radius}))
 }
-export function moduleLeadsHitBody(module:CircuitModule,modules:CircuitModule[],other:BodyEnvelope):boolean{
+export function moduleLeadsHitBody(module:ComponentPose,modules:ComponentPose[],other:BodyEnvelope):boolean{
  return leadSegmentsHitBody(moduleLeadSegments(module,modules),other)
 }
 /** Historical all-V1 flexible and unshaped rigid scenes retain their rules. */
-export function moduleLeadsIntersect(first:CircuitModule,second:CircuitModule,modules:CircuitModule[]):boolean{
+export function moduleLeadsIntersect(first:ComponentPose,second:ComponentPose,modules:ComponentPose[]):boolean{
  if(isFlexibleMount(first.mount)&&isFlexibleMount(second.mount))return flexibleLeadsIntersect(first,second,modules)
  return leadSegmentsIntersect(moduleLeadSegments(first,modules),moduleLeadSegments(second,modules))
 }
@@ -209,7 +209,7 @@ function leadPathsHitBody(paths:Point3[][],radius:number,other:BodyEnvelope):boo
  return paths.some(points=>points.slice(1).some((point,i)=>entersBody(points[i],point,other.center,matrix,half)))
 }
 
-export function moduleBodyEnvelope(module:CircuitModule,modules:CircuitModule[]):BodyEnvelope|null {
+export function moduleBodyEnvelope(module:ComponentPose,modules:ComponentPose[]):BodyEnvelope|null {
  const part=getPartForModule(module)
  if(!part)return null
  const board=module.mount?modules.find(item=>item.id===module.mount!.boardId):undefined
@@ -220,9 +220,9 @@ export function moduleBodyEnvelope(module:CircuitModule,modules:CircuitModule[])
 }
 // Document commands replace the modules array. One scan per immutable revision,
 // independent of the number of pointer events or candidate poses in a frame.
-const sceneIndices=new WeakMap<CircuitModule[],{occupied:Map<string,Map<string,string>>;bodies:{id:string;body:BodyEnvelope}[];leads:{id:string;segments:RigidLeadSegment[]}[]}>()
-function sceneIndex(modules:CircuitModule[]){let index=sceneIndices.get(modules);if(!index){const occupied=new Map<string,Map<string,string>>(),bodies:{id:string;body:BodyEnvelope}[]=[],leads:{id:string;segments:RigidLeadSegment[]}[]=[];for(const module of modules){if(module.mount){let board=occupied.get(module.mount.boardId);if(!board){board=new Map();occupied.set(module.mount.boardId,board)}for(const binding of module.mount.contacts)board.set(binding.contactId,module.id)}const body=moduleBodyEnvelope(module,modules);if(body)bodies.push({id:module.id,body});const segments=moduleLeadSegments(module,modules);if(segments.length)leads.push({id:module.id,segments})}index={occupied,bodies,leads};sceneIndices.set(modules,index)}return index}
-export function contactOccupied(modules:CircuitModule[],boardId:string,contactId:string,activeId?:string):boolean {const owner=sceneIndex(modules).occupied.get(boardId)?.get(contactId);return owner!==undefined&&owner!==activeId}
+const sceneIndices=new WeakMap<ComponentPose[],{occupied:Map<string,Map<string,string>>;bodies:{id:string;body:BodyEnvelope}[];leads:{id:string;segments:RigidLeadSegment[]}[]}>()
+function sceneIndex(modules:ComponentPose[]){let index=sceneIndices.get(modules);if(!index){const occupied=new Map<string,Map<string,string>>(),bodies:{id:string;body:BodyEnvelope}[]=[],leads:{id:string;segments:RigidLeadSegment[]}[]=[];for(const module of modules){if(module.mount){let board=occupied.get(module.mount.boardId);if(!board){board=new Map();occupied.set(module.mount.boardId,board)}for(const binding of module.mount.contacts)board.set(binding.contactId,module.id)}const body=moduleBodyEnvelope(module,modules);if(body)bodies.push({id:module.id,body});const segments=moduleLeadSegments(module,modules);if(segments.length)leads.push({id:module.id,segments})}index={occupied,bodies,leads};sceneIndices.set(modules,index)}return index}
+export function contactOccupied(modules:ComponentPose[],boardId:string,contactId:string,activeId?:string):boolean {const owner=sceneIndex(modules).occupied.get(boardId)?.get(contactId);return owner!==undefined&&owner!==activeId}
 
 export function planFlexibleFootprint(part: PartDefinition, profile: MechanicalAuthoringProfileV1, boardType: string, first: string, second: string) {
  const topology=getBreadboardTopology(boardType),firstContact=getBreadboardContact(boardType,first),secondContact=getBreadboardContact(boardType,second)
@@ -271,7 +271,7 @@ export function planFlexibleFootprint(part: PartDefinition, profile: MechanicalA
 export interface FlexibleIntent {previous?:FlexibleMount;descriptor?:PinnedPartDescriptor;activeId?:string}
 /** New authoring always recomputes automatic geometry; legacy overrides remain
  * authoritative only when resolving stored V1 mounts, never as a pose candidate. */
-export function solveFlexibleMount(type:string,boardId:string,first:string,second:string,modules:CircuitModule[],intent:FlexibleIntent={}):FlexibleSolution {
+export function solveFlexibleMount(type:string,boardId:string,first:string,second:string,modules:ComponentPose[],intent:FlexibleIntent={}):FlexibleSolution {
  const fail=(reason:string):FlexibleSolution=>({valid:false,reason,mount:null,geometry:null}),part=getPartForType(type,intent.descriptor),profile=getMechanicalProfile(type,intent.descriptor),board=modules.find(m=>m.id===boardId)
  if(!part||!profile||part.package.pins.length!==2)return fail('This part has no flexible two-lead strategy.')
  if(!board||board.mount)return fail('Choose two holes on one breadboard.')

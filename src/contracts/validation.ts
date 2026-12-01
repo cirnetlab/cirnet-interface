@@ -1,9 +1,6 @@
 import type { ContractMap, GeneratorCapability, InstrumentCapabilities, LabEndpoint, ObservedPhysicalComponent } from '@cirnet/contracts/dto'
 import { contractIssue, ContractValidationError, parseStructural, type ValidationProfile } from './structural'
-import { normalizeCircuitDocument, validateCircuitDocument } from '../domain/document/circuitFile'
-import { validateSignalDomains } from '../electrical/connectivity/signalDomains'
 import { validateAnalogCapture } from '../domain/capture/validation'
-import { validateLabelAnnotations } from './labelValidation'
 
 export { ContractValidationError, type ContractIssue, type ValidationProfile } from './structural'
 
@@ -49,8 +46,6 @@ function finite(value: unknown, path: string, profile: ValidationProfile, ancest
 export function parseLab<K extends keyof ContractMap>(name: K, value: unknown, profile: ValidationProfile = 'transport'): ContractMap[K] {
   const data = parseStructural(name, value, profile)
   finite(data, '', profile)
-  validateSignalDomains(name,data,profile)
-  validateLabelAnnotations(name,data,profile)
   if (name === 'AssignmentDefinitionV3') {
     const definition = data as ContractMap['AssignmentDefinitionV3']
     unique(definition.lab_endpoints, 'endpoint_id', '/lab_endpoints', profile)
@@ -148,57 +143,6 @@ export function parseLab<K extends keyof ContractMap>(name: K, value: unknown, p
     capture.samples.forEach((sample, index) => {
       if (sample.time_ns > capture.duration_ns) contractIssue('Capture sample exceeds declared duration.', `/samples/${index}/time_ns`, 'CAPTURE_TIME_OUTSIDE_DURATION', profile)
     })
-  }
-  if (name === 'AssignmentAuthoringCreate' || name === 'AssignmentAuthoringSave' || name === 'AssignmentAuthoringDocument' || name === 'AssignmentAuthoringCreateV2' || name === 'AssignmentAuthoringSaveV2' || name === 'AssignmentAuthoringDocumentV2') {
-    try { parseLab(name.endsWith('V2')?'AnySupportedAssignmentDefinition':'AssignmentDefinition',(data as ContractMap['AssignmentAuthoringCreateV2']).definition,profile) }
-    catch(error) { prefix(error,'/definition') }
-  }
-  if (name === 'AssignmentAuthoringSummary' || name === 'AssignmentAuthoringDocument' || name === 'AssignmentAuthoringSummaryV2' || name === 'AssignmentAuthoringDocumentV2') {
-    const document=data as ContractMap['AssignmentAuthoringSummaryV2'],selected=document.published_revision
-    if ((selected===null)===document.published || selected!==null && selected>document.revision) contractIssue('The published revision is inconsistent with the authoring head.','/published_revision','ASSIGNMENT_PUBLICATION_MISMATCH',profile)
-    if(name==='AssignmentAuthoringDocument' || name==='AssignmentAuthoringDocumentV2') {
-      const definition=(data as ContractMap['AssignmentAuthoringDocumentV2']).definition
-      if(document.assignment_id!==definition.assignment_id) contractIssue('Assignment identity differs from its definition.','/definition/assignment_id','ASSIGNMENT_ID_MISMATCH',profile)
-      if(document.title!==definition.title) contractIssue('Assignment title differs from its definition.','/definition/title','ASSIGNMENT_TITLE_MISMATCH',profile)
-    }
-  }
-  if(name==='AssignmentAuthoringPage' || name==='AssignmentAuthoringPageV2') {
-    (data as ContractMap['AssignmentAuthoringPageV2']).items.forEach((item,index)=>{
-      try { parseLab(name.endsWith('V2')?'AssignmentAuthoringSummaryV2':'AssignmentAuthoringSummary',item,profile) }
-      catch(error) { prefix(error,`/items/${index}`) }
-    })
-  }
-  if(name==='AnySupportedAssignmentDefinition') {
-    const assignment=data as ContractMap['AnySupportedAssignmentDefinition']
-    parseLab(assignment.schema_version==='2.0'?'AssignmentDefinitionV2':'AssignmentDefinition',assignment,profile)
-  }
-  if(name==='AssignmentViewV2' || name==='InstructorAssignmentDocumentV2') {
-    const view=data as ContractMap['AssignmentViewV2']
-    if(view.document_kind==='instructor') {
-      const definition=Object.fromEntries(Object.entries(view).filter(([key])=>!['document_kind','owner_id','published','feedback_policy'].includes(key)))
-      parseLab(view.schema_version==='2.0'?'AssignmentDefinitionV2':'AssignmentDefinition',definition,profile)
-    }
-  }
-  if (name === 'AssignmentDefinition' || name === 'AssignmentDefinitionV2') {
-    const assignment = data as ContractMap['AnySupportedAssignmentDefinition']
-    unique(assignment.lab_endpoints, 'endpoint_id', '/lab_endpoints', profile)
-    assignment.lab_endpoints.forEach((entry, index) => endpoint(entry, `/lab_endpoints/${index}`, profile))
-    if (assignment.reference_topology_graph) {
-      try { parseLab('DetectedTopologyGraph', assignment.reference_topology_graph, profile) }
-      catch (error) { prefix(error, '/reference_topology_graph') }
-    }
-    if (assignment.reference_design_graph) {
-      try {
-        const graph = parseStructural(name==='AssignmentDefinitionV2'?'AnySupportedCircuitGraph':'CircuitGraph', assignment.reference_design_graph, 'editor')
-        validateCircuitDocument(normalizeCircuitDocument(graph))
-      } catch (error) {
-        if (error instanceof ContractValidationError) prefix(error, '/reference_design_graph')
-        contractIssue('Invalid reference CircuitGraph.', '/reference_design_graph', 'INVALID_REFERENCE_DESIGN', profile)
-      }
-    }
-    const profiles = assignment.instructor_pin_profiles ?? []
-    unique(profiles, 'profile_id', '/instructor_pin_profiles', profile)
-    profiles.forEach((entry, index) => unique(entry.pins, 'pin_id', `/instructor_pin_profiles/${index}/pins`, profile))
   }
   if (name === 'LabEndpoint') endpoint(data as ContractMap['LabEndpoint'], '', profile)
   if (['ObservedComponent', 'ObservedPhysicalComponent', 'OpaqueComponent', 'OpaquePhysicalComponent'].includes(name)) component(data as ContractMap['ObservedPhysicalComponent'], '', profile)

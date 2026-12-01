@@ -1,10 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { createPinia, setActivePinia } from 'pinia'
+import { createPinia } from 'pinia'
 import { loadSfc, mountSfc, dispatch } from '../helpers/vueSfc'
-import { useCircuitStore } from '../../src/stores/documents/circuit'
-import { parseCircuitFile } from '../../src/services/files/circuitFile'
-import { readWireVisual } from '../../src/wires/presentation/wireVisual'
+import { nativeJumperRoute, readNativeJumperRoute } from '../../src/components/workbench/execution/nativeJumperRoutes'
 
 test('jumper options render ten accessible colors, two route buttons, and five icon buttons', async () => {
   let color = '', mode = ''
@@ -182,78 +180,21 @@ test('legacy equal-zero priorities can move down when creation ordering gives th
   }
 })
 
-test('Undo/Redo, Save/Open, and legacy AUTO route mode operate seamlessly with circuit store', () => {
-  const pinia = createPinia()
-  setActivePinia(pinia)
-  const store = useCircuitStore()
-
-  const legacyCircuitJson = JSON.stringify({
-    schema_version: '1.0',
-    circuit_id: 'legacy-wire-modes',
-    modules: [
-      { id: 'bb1', type: 'BREADBOARD', position: { x: 0, y: 0, z: 0 }, rotation: 0 },
-    ],
-    connections: [
-      {
-        source: 'bb1.contact:terminal:A:01',
-        destination: 'bb1.contact:terminal:J:01',
-        metadata: {
-          wireVisual: {
-            version: 1,
-            color: '#d8493f',
-            routeMode: 'AUTO',
-            controlPoints: [],
-            thickness: 0.036,
-            layer: 0,
-          },
-        },
-      },
-      {
-        source: 'bb1.contact:terminal:A:05',
-        destination: 'bb1.contact:terminal:J:05',
-        metadata: {
-          wireVisual: {
-            version: 1,
-            color: '#397ec6',
-            routeMode: 'FREE',
-            controlPoints: [],
-            thickness: 0.036,
-            layer: 1,
-          },
-        },
-      },
-    ],
-  })
-
-  // 1. Import legacy circuit containing AUTO and FREE wires
-  const parsed = parseCircuitFile(legacyCircuitJson)
-  store.importGraph(parsed)
-  store.past = []
-
-  assert.equal(store.graph!.connections.length, 2)
-  const autoWire = store.graph!.connections[0]
-  const freeWire = store.graph!.connections[1]
-
-  // Verify AUTO is preserved, not blindly mutated
-  assert.equal(readWireVisual(autoWire).routeMode, 'AUTO')
-  assert.equal(readWireVisual(freeWire).routeMode, 'FREE')
-
-  // 2. Update wire visual route mode to ORTHOGONAL
-  store.updateWireVisual(freeWire, { ...readWireVisual(freeWire), routeMode: 'ORTHOGONAL' })
-  assert.equal(readWireVisual(store.graph!.connections[1]).routeMode, 'ORTHOGONAL')
-  assert.equal(store.past.length, 1)
-
-  // 3. Test Undo/Redo
-  store.undo()
-  assert.equal(readWireVisual(store.graph!.connections[1]).routeMode, 'FREE')
-  store.redo()
-  assert.equal(readWireVisual(store.graph!.connections[1]).routeMode, 'ORTHOGONAL')
-
-  // 4. Export and re-import (Save/Open round-trip)
-  const exportedJson = store.exportGraph()
-  const reopened = parseCircuitFile(exportedJson)
-
-  assert.equal(reopened.connections.length, 2)
-  assert.equal(readWireVisual(reopened.connections[0]).routeMode, 'AUTO')
-  assert.equal(readWireVisual(reopened.connections[1]).routeMode, 'ORTHOGONAL')
+test('native wire modes preserve the other authored route fields across a saved edit', () => {
+  const automatic = {
+    mode: 'auto' as const, color_rgb: [216, 73, 63] as [number, number, number],
+    points: [], diameter_mm: 1.5, layer: 0,
+  }
+  const manual = {
+    mode: 'free' as const, color_rgb: [57, 126, 198] as [number, number, number],
+    points: [{ position_mm: [0, 20, 0] as [number, number, number], frame: 'board' }],
+    frame: 'board', height_mm: 10, layer: 1,
+  }
+  assert.equal(readNativeJumperRoute(automatic).routeMode, 'AUTO')
+  const before = readNativeJumperRoute(manual)
+  const update = nativeJumperRoute({ ...before, routeMode: 'ORTHOGONAL' })
+  const reopened = readNativeJumperRoute(JSON.parse(JSON.stringify(update)))
+  assert.deepEqual(reopened, { ...before, routeMode: 'ORTHOGONAL' })
+  assert.equal(automatic.mode, 'auto')
+  assert.equal(manual.mode, 'free')
 })

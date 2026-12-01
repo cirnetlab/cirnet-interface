@@ -100,6 +100,8 @@ enum Request {
         schematic: String,
         basis: EditBasis,
         link: PhysicalLink,
+        route: Option<design::JumperRoute>,
+        replace_jumper: Option<Id>,
     },
     PlaceAssembly {
         id: String,
@@ -402,6 +404,9 @@ fn read_catalog(session: &ProjectSession, entry: &DocumentEntry, basis: &ReadCon
                     "library": library, "component": component.id, "revision": component.revision,
                     "variant": variant.id, "name": component.name, "library_name": catalog.name,
                     "inputs": inputs, "controls": controls,
+                    "catalog_type": component.extensions.as_ref()
+                        .and_then(|extensions| extensions.values().get("cirnet.catalog-type"))
+                        .and_then(|identity| identity.get("type")),
                 }));
             }
         }
@@ -642,7 +647,7 @@ fn native_command(bridge: &Bridge, request: Request) -> Outcome {
                 "format": "cirnet.document", "format_version": "1.0", "id": id,
                 "kind": "library", "schema_version": "cirnet-library-1.1",
                 "extensions": {}, "payload": {"library": {
-                    "id": id, "name": name, "version": "r1", "components": [], "symbols": [], "footprints": []
+                    "namespace": id, "name": name, "version": "r1", "components": [], "symbols": [], "footprints": []
                 }}
             }).to_string();
             let document = serde_json::from_value(json!({
@@ -786,6 +791,8 @@ fn native_command(bridge: &Bridge, request: Request) -> Outcome {
             schematic,
             basis: expected,
             link,
+            route,
+            replace_jumper,
         } => {
             let basis = current_resources(&session).map_err(validation)?;
             expected.check(&id, &basis)?;
@@ -803,7 +810,8 @@ fn native_command(bridge: &Bridge, request: Request) -> Outcome {
                 let (mut design, extensions) =
                     EngineeringDocument::decode(entry, &original.bytes, &limits)
                         .map_err(validation)?;
-                design::add_physical_link(&mut design, link).map_err(validation)?;
+                design::add_physical_link(&mut design, link, route, replace_jumper)
+                    .map_err(validation)?;
                 let bytes = design
                     .encode(entry, extensions, &limits)
                     .map_err(validation)?;
@@ -1087,6 +1095,34 @@ mod tests {
             Err(Failure(StatusCode::CONFLICT, _))
         ));
         assert_eq!(call(json!({"action":"read","id":"assembly"})), reopened);
+        let instrument = call(json!({"action":"edit_design","id":"assembly","basis":{
+            "manifest_revision":reopened["manifest_revision"],
+            "document_revision":reopened["document_revision"],
+            "resource_revisions":reopened["resource_revisions"]
+        },"edit":{"kind":"place_bench_instrument","instance":"scope","instrument":"OSCILLOSCOPE","translation_mm":[15.5,0,-2.25]}}));
+        assert_eq!(
+            instrument["document"]["design"]["placements"][1]["instrument"],
+            "OSCILLOSCOPE"
+        );
+        let projection =
+            call(json!({"action":"project","schematic":"schematic","assembly":"assembly"}));
+        let graph: Value = serde_json::from_str(projection["graph"].as_str().unwrap()).unwrap();
+        assert!(
+            graph["instances"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|instance| instance["id"] != "scope")
+        );
+        let visual = graph["physical"]["instances"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|instance| instance["id"] == "scope")
+            .unwrap();
+        assert_eq!(visual["translation_mm"], json!([15.5, 0., -2.25]));
+        assert!(visual.get("schematic_instance").is_none());
+        assert!(visual.get("component").is_none());
     }
 }
 

@@ -2,14 +2,14 @@ import { Box3, Group, Mesh, Vector3, type BufferGeometry } from 'three'
 import { getPartForModule, MM_TO_WORLD, type PartDefinition } from '../../data/partCatalog'
 import { isFlexibleMount } from '../../electrical/mounting/flexibleGeometry'
 import { boardContactMechanics, insertionContinuation } from '../../geometry/breadboard/BreadboardMechanicalProfile'
-import type { CircuitModule } from '../../types/circuit'
+import type { SceneComponent } from '../scene/SceneContent'
 import { createFixedPackageLead } from './PackageFeedthrough'
 import { createMoldedPackageLead } from './StampedLeadGeometry'
 
 const signatures = new WeakMap<Group, string>()
 /** Mounted revision opt-in. Replaces one closed continuous lead sweep per pin;
  * canonical pin targets, body pose and electrical anchors remain untouched. */
-export function updateMountedPackageInsertion(group: Group, module: CircuitModule, modules: CircuitModule[]): void {
+export function updateMountedPackageInsertion(group: Group, module: SceneComponent, modules: SceneComponent[]): void {
   const part = getPartForModule(module), mount = module.mount
   if (!part?.package.boardInsertion || isFlexibleMount(mount)) { signatures.delete(group); return }
   if(!mount&&!signatures.has(group))return

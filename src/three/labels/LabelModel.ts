@@ -1,5 +1,5 @@
 import { ExtrudeGeometry, Group, Mesh, MeshBasicMaterial, MeshStandardMaterial, PlaneGeometry, Shape } from 'three'
-import type { CircuitModule } from '../../types/circuit'
+import type { ComponentAppearance } from '../scene/SceneContent'
 import { MM_TO_WORLD as mm } from '../../data/partCatalog'
 import { normalizeLabelProperties } from '../../data/labelProperties'
 import { labelTextureCache, type LabelBitmapLease } from './LabelTextCache'
@@ -28,11 +28,11 @@ function sheetGeometry(width: number, depth: number) {
   const geometry = new ExtrudeGeometry(shape, { depth: .1 * mm, bevelEnabled: false, curveSegments: 8 })
   geometry.rotateX(-Math.PI / 2); return geometry
 }
-interface LabelState { module: CircuitModule; sheet: Mesh; ink: Mesh<PlaneGeometry, MeshBasicMaterial>; lease: LabelBitmapLease | null; width: number; depth: number; disposed: boolean; unobserve(): void }
+interface LabelState { module: ComponentAppearance; sheet: Mesh; ink: Mesh<PlaneGeometry, MeshBasicMaterial>; lease: LabelBitmapLease | null; width: number; depth: number; disposed: boolean; unobserve(): void }
 const states = new WeakMap<Group, LabelState>()
 
 /** A note is a real board-plane sheet; its group pose is the document pose. */
-export function addLabelModel(group: Group, module: CircuitModule) {
+export function addLabelModel(group: Group, module: ComponentAppearance) {
   const sheet = new Mesh(new PlaneGeometry(1, 1), new MeshStandardMaterial({ color: '#FAFAF7', roughness: .55, metalness: 0 }))
   sheet.name = 'label-sheet'; sheet.userData.selectionSurface = true; sheet.receiveShadow = true
   const ink = new Mesh(new PlaneGeometry(1, 1), new MeshBasicMaterial({ transparent: true, depthTest: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -1 }))
@@ -50,7 +50,7 @@ export function addLabelModel(group: Group, module: CircuitModule) {
 }
 
 /** Edit only this note's texture/owned geometry, leaving other scene models live. */
-export function updateLabelModel(group: Group, module: CircuitModule): boolean {
+export function updateLabelModel(group: Group, module: ComponentAppearance): boolean {
   const state = states.get(group)
   if (!state || state.disposed) return false
   const properties = normalizeLabelProperties(module.properties), lease = labelTextureCache.acquire({ ...properties }, fontEpoch)

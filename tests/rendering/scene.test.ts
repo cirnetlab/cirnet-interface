@@ -4,7 +4,7 @@ import { createSceneManager, type SceneRenderer } from '../../src/three/scene/Sc
 import { Box3, Group, InstancedMesh, Matrix4, Mesh, MeshBasicMaterial, MeshStandardMaterial, PerspectiveCamera, Raycaster, ShaderMaterial, Vector3, type Material } from 'three'
 import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js'
 import { buildComponent, disposeObject } from '../../src/three/ComponentModel'
-import type { CircuitGraph } from '../../src/types/circuit'
+import type { RenderFixture } from '../helpers/renderFixture'
 import { createComponentTransformGizmo } from '../../src/three/selection/ComponentTransformGizmo'
 import { applyPowerSupplyControls } from '../../src/three/instruments/PowerSupplyModel'
 
@@ -76,7 +76,7 @@ test('supply controls are occluded by their case and still pick correctly after 
   const manager = createSceneManager({ renderer: { setSize() {}, render() {}, dispose() {} }, requestFrame: () => 1, cancelFrame() {} })
   try {
     manager.resize(1000, 700)
-    manager.syncGraph({ schema_version: '1.0', circuit_id: 'supply', modules: [{ id: 'PSU', type: 'POWER_SUPPLY', rotation: 35, position: { x: 2, y: 0.3, z: -1 } }], connections: [] })
+    manager.syncScene([{ id: 'PSU', type: 'POWER_SUPPLY', rotation: 35, position: { x: 2, y: 0.3, z: -1 } }], [])
     const model = manager.models.get('PSU')!, front = model.localToWorld(new Vector3(0, 1.4, 10))
     const target = model.localToWorld(new Vector3(0, 1.4, 0)), knob = model.localToWorld(new Vector3(0.804, 2.128, 1.84))
     manager.camera.position.copy(front); manager.camera.lookAt(target)
@@ -102,8 +102,8 @@ test('fit entire circuit frames remote rotated components without changing graph
     manager.resize(1000, 700)
     assert.equal(typeof manager.fitCircuit, 'function', 'fit must use circuit bounds rather than reset view')
     assert.equal(manager.fitCircuit!(), false)
-    const graph: CircuitGraph = { schema_version: '1.0', circuit_id: 'fit', modules: [{ id: 'A', type: 'BREADBOARD', rotation: 35, position: { x: -16, y: 0, z: -12 } }, { id: 'B', type: 'POWER_SUPPLY', position: { x: 23, y: 2, z: 18 } }], connections: [] }
-    manager.syncGraph(graph); manager.orbit(40); manager.setZoom(200)
+    const graph: RenderFixture = { components: [{ id: 'A', type: 'BREADBOARD', rotation: 35, position: { x: -16, y: 0, z: -12 } }, { id: 'B', type: 'POWER_SUPPLY', position: { x: 23, y: 2, z: 18 } }], wires: [] }
+    manager.syncScene(graph.components, graph.wires); manager.orbit(40); manager.setZoom(200)
     const before = manager.camera.quaternion.clone(), snapshot = JSON.stringify(graph)
     assert.equal(manager.fitCircuit!(), true)
     for (const model of manager.models.values()) {
@@ -119,8 +119,8 @@ test('selected models expose pickable pivot gizmo handles, stable screen scale a
   const manager: TransformScene = createSceneManager({ renderer: { setSize() {}, render() {}, dispose() {} }, requestFrame: () => 1, cancelFrame() {} })
   try {
     manager.resize(1000, 700)
-    const graph: CircuitGraph = { schema_version: '1.0', circuit_id: 'gizmo', modules: [{ id: 'A', type: 'CLOCK' }, { id: 'B', type: 'LED', position: { x: 3, y: 0, z: 0 } }], connections: [{ source: 'A.OUT', destination: 'B.IN' }] }
-    manager.syncGraph(graph); manager.highlight('A')
+    const graph: RenderFixture = { components: [{ id: 'A', type: 'CLOCK' }, { id: 'B', type: 'LED', position: { x: 3, y: 0, z: 0 } }], wires: [{ source: 'A.OUT', destination: 'B.IN' }] }
+    manager.syncScene(graph.components, graph.wires); manager.highlight('A')
     assert.equal(typeof manager.gizmoHandlePosition, 'function')
     const read = (handle: 'x' | 'z' | 'xz' | 'rotate-y' | 'delete') => manager.gizmoHandlePosition!(handle)!
     for (const handle of ['x', 'z', 'xz', 'rotate-y', 'delete'] as const) {
@@ -181,8 +181,8 @@ test('Y arc and left grip stay fixed while preview yaw changes around the object
   const manager = createSceneManager({ renderer: { setSize() {}, render() {}, dispose() {} }, requestFrame: () => 1, cancelFrame() {} })
   try {
     manager.resize(1000, 700)
-    const graph: CircuitGraph = { schema_version: '1.0', circuit_id: 'grip', modules: [{ id: 'B', type: 'BREADBOARD' }], connections: [] }
-    manager.syncGraph(graph); manager.highlight('B'); manager.activateGizmo('rotate-y')
+    const graph: RenderFixture = { components: [{ id: 'B', type: 'BREADBOARD' }], wires: [] }
+    manager.syncScene(graph.components, graph.wires); manager.highlight('B'); manager.activateGizmo('rotate-y')
     const center = manager.gizmoOrigin()!, radial = manager.gizmoHandlePosition('rotate-y')!.clone().sub(center)
     const x = manager.gizmoHandlePosition('x')!.clone(), z = manager.gizmoHandlePosition('z')!.clone()
     const tool = manager.scene.getObjectByName('component-transform-gizmo')!
@@ -206,15 +206,15 @@ test('Y arc and left grip stay fixed while preview yaw changes around the object
         assert.equal(manager.pickGizmo(button.x, button.y)?.handle, handle, 'the inward grip must not steal the other buttons')
       }
     }
-    assert.equal(graph.modules[0].rotation, undefined, 'preview must leave circuit truth unchanged')
-    manager.syncGraph(graph)
+    assert.equal(graph.components[0].rotation, undefined, 'preview must leave circuit truth unchanged')
+    manager.syncScene(graph.components, graph.wires)
     assert.ok(manager.gizmoHandlePosition('rotate-y')!.distanceTo(center.clone().add(radial)) < 0.001, 'rollback also retains the fixed grip angle')
   } finally { manager.dispose() }
 })
 
 test('gizmo hover highlights only its handle and disposal releases tool geometry', () => {
   const manager = createSceneManager({ renderer: { setSize() {}, render() {}, dispose() {} }, requestFrame: () => 1, cancelFrame() {} })
-  manager.resize(1000, 700); manager.syncGraph({ schema_version: '1.0', circuit_id: 'hover', modules: [{ id: 'B', type: 'BREADBOARD_100' }], connections: [] }); manager.highlight('B')
+  manager.resize(1000, 700); manager.syncScene([{ id: 'B', type: 'BREADBOARD_100' }], []); manager.highlight('B')
   const p = manager.project(manager.gizmoHandlePosition('x')!)
   manager.hoverGizmo(p.x, p.y)
   const tool = manager.scene.children.find((child) => child.name === 'component-transform-gizmo')!
@@ -252,7 +252,7 @@ test('gizmo remains on its pivot when neighboring models occupy every former can
 test('active translation maintains gizmo pixel size as the model approaches the camera', () => {
   const manager = createSceneManager({ renderer: { setSize() {}, render() {}, dispose() {} }, requestFrame: () => 1, cancelFrame() {} })
   try {
-    manager.resize(1000, 700); manager.syncGraph({ schema_version: '1.0', circuit_id: 'scale', modules: [{ id: 'A', type: 'CLOCK' }], connections: [] }); manager.highlight('A')
+    manager.resize(1000, 700); manager.syncScene([{ id: 'A', type: 'CLOCK' }], []); manager.highlight('A')
     const width = () => { const a = manager.project(manager.gizmoHandlePosition('x')!), b = manager.project(manager.gizmoHandlePosition('xz')!); return Math.hypot(a.x - b.x, a.y - b.y) }
     const before = width(); manager.activateGizmo('xz'); manager.previewMove('A', { x: 0, y: 0, z: 7 })
     assert.ok(Math.abs(width() - before) / before < 0.08, 'active dragging must recompute camera-relative scale')
@@ -262,7 +262,7 @@ test('active translation maintains gizmo pixel size as the model approaches the 
 test('information-window obstacles cannot displace a pivot-anchored gizmo', () => {
   const manager = createSceneManager({ renderer: { setSize() {}, render() {}, dispose() {} }, requestFrame: () => 1, cancelFrame() {} }) as ReturnType<typeof createSceneManager> & { setGizmoObstacles?: (rects: { left: number; top: number; right: number; bottom: number }[]) => void }
   try {
-    manager.resize(1000, 700); manager.syncGraph({ schema_version: '1.0', circuit_id: 'panel', modules: [{ id: 'A', type: 'CLOCK' }], connections: [] }); manager.highlight('A')
+    manager.resize(1000, 700); manager.syncScene([{ id: 'A', type: 'CLOCK' }], []); manager.highlight('A')
     const p = manager.project(manager.gizmoHandlePosition('xz')!)
     assert.equal(typeof manager.setGizmoObstacles, 'function')
     manager.setGizmoObstacles!([{ left: p.x - 65, top: p.y - 60, right: p.x + 65, bottom: p.y + 60 }])
@@ -275,7 +275,7 @@ test('tall supply keeps every overlay handle pickable at its pivot', () => {
   const manager = createSceneManager({ renderer: { setSize() {}, render() {}, dispose() {} }, requestFrame: () => 1, cancelFrame() {} })
   try {
     manager.resize(1280, 650)
-    manager.syncGraph({ schema_version: '1.0', circuit_id: 'tall', modules: [{ id: 'P', type: 'POWER_SUPPLY' }], connections: [] })
+    manager.syncScene([{ id: 'P', type: 'POWER_SUPPLY' }], [])
     manager.fitCircuit(); manager.highlight('P')
     assert.ok(manager.gizmoOrigin()!.distanceTo(manager.models.get('P')!.position) < .001)
     for (const handle of ['x', 'z', 'xz', 'rotate-y', 'delete'] as const) {
@@ -289,9 +289,9 @@ test('rotated supply keeps its gizmo at the projected pivot in a small canvas', 
   const manager = createSceneManager({ renderer: { setSize() {}, render() {}, dispose() {} }, requestFrame: () => 1, cancelFrame() {} })
   try {
     manager.resize(595, 390)
-    const graph: CircuitGraph = { schema_version: '1.0', circuit_id: 'small', modules: [{ id: 'P', type: 'POWER_SUPPLY' }], connections: [] }
-    manager.syncGraph(graph); manager.orbit(-45); manager.fitCircuit(); manager.highlight('P')
-    manager.syncGraph({ ...graph, modules: [{ ...graph.modules[0], rotation: 120 }] })
+    const graph: RenderFixture = { components: [{ id: 'P', type: 'POWER_SUPPLY' }], wires: [] }
+    manager.syncScene(graph.components, graph.wires); manager.orbit(-45); manager.fitCircuit(); manager.highlight('P')
+    manager.syncScene([{ ...graph.components[0], rotation: 120 }], graph.wires)
     const center = manager.project(manager.gizmoOrigin()!), pivot = manager.project(manager.models.get('P')!.position)
     assert.ok(Math.hypot(center.x - pivot.x, center.y - pivot.y) < .001, 'viewport changes cannot offset the overlay from the model')
     const left = manager.project(manager.gizmoHandlePosition('rotate-y')!)
@@ -375,7 +375,7 @@ test('adding a neighbor cannot relocate the placement pivot or its grip', () => 
   try {
     manager.resize(1000, 700); manager.setGhost('CLOCK', new Vector3())
     const origin = manager.gizmoOrigin()!, grip = manager.gizmoHandlePosition('rotate-y')!
-    manager.syncGraph({ schema_version: '1.0', circuit_id: 'blocked', modules: [{ id: 'L', type: 'LED', position: { x: origin.x, y: 0, z: origin.z } }], connections: [] })
+    manager.syncScene([{ id: 'L', type: 'LED', position: { x: origin.x, y: 0, z: origin.z } }], [])
     assert.ok(manager.gizmoOrigin()!.distanceTo(origin) < .001, 'the pivot remains attached to the draft')
     assert.ok(manager.gizmoHandlePosition('rotate-y')!.distanceTo(grip) < .001, 'neighbor changes cannot relocate the knob')
   } finally { manager.dispose() }
@@ -402,21 +402,21 @@ test('placement movement updates the pivot and picking without reading the model
 
 test('scene reconciles by module ID, previews without changing graph and disposes removed models/wires', () => {
   const manager = createSceneManager({ renderer: { setSize() {}, render() {}, dispose() {} }, requestFrame: () => 1, cancelFrame() {} })
-  const graph: CircuitGraph = { schema_version: '1.0', circuit_id: 'test', modules: [{ id: 'A', type: 'DIGITAL_SWITCH', position: { x: -2, y: 0, z: 0 } }, { id: 'B', type: 'LED', position: { x: 2, y: 0, z: 0 } }], connections: [{ source: 'A.OUT', destination: 'B.IN' }] }
-  manager.syncGraph(graph)
+  const graph: RenderFixture = { components: [{ id: 'A', type: 'DIGITAL_SWITCH', position: { x: -2, y: 0, z: 0 } }, { id: 'B', type: 'LED', position: { x: 2, y: 0, z: 0 } }], wires: [{ source: 'A.OUT', destination: 'B.IN' }] }
+  manager.syncScene(graph.components, graph.wires)
   const model = manager.models.get('A')!
   const snapshot = JSON.stringify(graph)
   const before = manager.endpointPosition('A.OUT')!
   manager.previewMove('A', { x: -1, y: 0, z: 1 })
   assert.equal(JSON.stringify(graph), snapshot)
   assert.ok(manager.endpointPosition('A.OUT')!.distanceTo(before.clone().add(new Vector3(1, 0, 1))) < 0.001)
-  manager.syncGraph(graph)
+  manager.syncScene(graph.components, graph.wires)
   assert.equal(manager.models.get('A'), model)
   assert.ok(manager.endpointPosition('A.OUT')!.distanceTo(before) < 0.001)
   assert.equal(manager.wires.children.length, 1)
   let disposed = 0
   model.traverse((object) => { if ('geometry' in object) (object.geometry as { addEventListener(type: string, callback: () => void): void }).addEventListener('dispose', () => disposed++) })
-  manager.syncGraph({ ...graph, modules: [graph.modules[1]], connections: [] })
+  manager.syncScene([graph.components[1]], [])
   assert.equal(manager.models.has('A'), false)
   assert.ok(disposed > 0)
   assert.equal(manager.wires.children.length, 0)
@@ -426,7 +426,7 @@ test('scene reconciles by module ID, previews without changing graph and dispose
 test('named endpoint anchors rotate with geometry; screen picking and ground projection use camera only', () => {
   const manager = createSceneManager({ renderer: { setSize() {}, render() {}, dispose() {} }, requestFrame: () => 1, cancelFrame() {} })
   manager.resize(1000, 700)
-  manager.syncGraph({ schema_version: '1.0', circuit_id: 'test', modules: [{ id: 'S', type: 'DIGITAL_SWITCH', position: { x: 0, y: 0, z: 0 }, rotation: 90 }], connections: [] })
+  manager.syncScene([{ id: 'S', type: 'DIGITAL_SWITCH', position: { x: 0, y: 0, z: 0 }, rotation: 90 }], [])
   const anchor = manager.endpointPosition('S.OUT')!
   assert.ok(Math.abs(anchor.x) < 0.001)
   assert.ok(anchor.z < 0)
@@ -482,7 +482,7 @@ test('drawer layout updates framing immediately without repainting the unchanged
   const flush = () => { const pending = [...frames.values()]; frames.clear(); pending.forEach(callback => callback(0)) }
   try {
     manager.resize(1000, 700)
-    manager.syncGraph({ schema_version: '1.0', circuit_id: 'drawer-layout', modules: [{ id: 'A', type: 'CLOCK' }], connections: [] })
+    manager.syncScene([{ id: 'A', type: 'CLOCK' }], [])
     manager.highlight('A'); flush()
     const camera = [manager.camera.position.toArray(), manager.camera.quaternion.toArray(), [...manager.camera.projectionMatrix.elements]]
     const pivot = manager.gizmoOrigin()!.toArray(), grip = manager.gizmoHandlePosition('rotate-y')!.toArray()
@@ -545,7 +545,7 @@ test('keyboard view controls orbit and pan without touching graph; reset restore
 test('thin wires have a picking margin for normal pointer precision', () => {
   const manager = createSceneManager({ renderer: { setSize() {}, render() {}, dispose() {} }, requestFrame: () => 1, cancelFrame() {} })
   manager.resize(1000, 700)
-  manager.syncGraph({ schema_version: '1.0', circuit_id: 'wire', modules: [{ id: 'A', type: 'CLOCK', position: { x: -2, y: 0, z: 0 } }, { id: 'B', type: 'LED', position: { x: 2, y: 0, z: 0 } }], connections: [{ source: 'A.OUT', destination: 'B.IN' }] })
+  manager.syncScene([{ id: 'A', type: 'CLOCK', position: { x: -2, y: 0, z: 0 } }, { id: 'B', type: 'LED', position: { x: 2, y: 0, z: 0 } }], [{ source: 'A.OUT', destination: 'B.IN' }])
   const a = manager.endpointPosition('A.OUT')!, b = manager.endpointPosition('B.IN')!
   const middle = a.clone().add(b).multiplyScalar(0.5)
   const point = manager.project(middle)
@@ -612,8 +612,8 @@ test('right-button OrbitControls pointer drag redraws axes, including after a le
 test('selection uses thin geometry contours, retains body color and follows preview/rotation', () => {
   const manager = createSceneManager({ renderer: { setSize() {}, render() {}, dispose() {} }, requestFrame: () => 1, cancelFrame() {} })
   try {
-    const graph: CircuitGraph = { schema_version: '1.0', circuit_id: 'outline', modules: [{ id: 'B', type: 'BREADBOARD', rotation: 90 }], connections: [] }
-    manager.syncGraph(graph)
+    const graph: RenderFixture = { components: [{ id: 'B', type: 'BREADBOARD', rotation: 90 }], wires: [] }
+    manager.syncScene(graph.components, graph.wires)
     const body = manager.models.get('B')!
     const colors: string[] = []
     body.traverse((object) => { if (object instanceof Mesh) colors.push((object.material as MeshStandardMaterial).emissive.getHexString()) })
@@ -658,12 +658,12 @@ test('breadboard housing has a recessed channel and retains visual contact count
 test('selection outline is rebuilt and disposed safely when a selected model changes', () => {
   const manager = createSceneManager({ renderer: { setSize() {}, render() {}, dispose() {} }, requestFrame: () => 1, cancelFrame() {} })
   try {
-    const graph: CircuitGraph = { schema_version: '1.0', circuit_id: 'outline', modules: [{ id: 'A', type: 'LED' }], connections: [] }
-    manager.syncGraph(graph); manager.highlight('A')
+    const graph: RenderFixture = { components: [{ id: 'A', type: 'LED' }], wires: [] }
+    manager.syncScene(graph.components, graph.wires); manager.highlight('A')
     const original = manager.models.get('A')!.children.find((child) => child.userData.isOutline)!
     let disposed = 0
     original.traverse((child) => { if (child instanceof LineSegments2) child.geometry.addEventListener('dispose', () => disposed++) })
-    manager.syncGraph({ ...graph, modules: [{ id: 'A', type: 'LED', properties: { label: 'changed' } }] })
+    manager.syncScene([{ id: 'A', type: 'LED', properties: { label: 'changed' } }], graph.wires)
     const replacement = manager.models.get('A')!.children.find((child) => child.userData.isOutline)
     assert.ok(replacement && replacement !== original)
     assert.equal(disposed, 1)
@@ -676,7 +676,7 @@ test('curved model contours follow the camera silhouette when orbiting', () => {
   const manager = createSceneManager({ renderer: { setSize() {}, render() {}, dispose() {} }, requestFrame: (callback) => { frame = callback; return 1 }, cancelFrame() {} })
   try {
     manager.resize(1000, 700)
-    manager.syncGraph({ schema_version: '1.0', circuit_id: 'curve', modules: [{ id: 'L', type: 'LED' }], connections: [] })
+    manager.syncScene([{ id: 'L', type: 'LED' }], [])
     manager.highlight('L'); frame?.(0)
     const outline = manager.models.get('L')!.children.find((child) => child.userData.isOutline)!
     const line = outline.children[0] as LineSegments2
@@ -690,7 +690,7 @@ test('curved model contours follow the camera silhouette when orbiting', () => {
 test('decorative resistor bands do not occlude its long selection contours', () => {
   const manager = createSceneManager({ renderer: { setSize() {}, render() {}, dispose() {} }, requestFrame: () => 1, cancelFrame() {} })
   try {
-    manager.syncGraph({ schema_version: '1.0', circuit_id: 'resistor', modules: [{ id: 'R', type: 'RESISTOR' }], connections: [] }); manager.highlight('R')
+    manager.syncScene([{ id: 'R', type: 'RESISTOR' }], []); manager.highlight('R')
     manager.scene.updateMatrixWorld(true)
     const model = manager.models.get('R')!, outline = model.children.find((child) => child.userData.isOutline)!
     const line = outline.children[0] as LineSegments2
@@ -718,7 +718,7 @@ test('selection has a two CSS pixel medium gold stroke through resize and zoom',
   const manager = createSceneManager({ renderer: { setSize() {}, render() {}, dispose() {} }, requestFrame: (callback) => { frame = callback; return 1 }, cancelFrame() {} })
   try {
     manager.resize(1280, 720)
-    manager.syncGraph({ schema_version: '1.0', circuit_id: 'gold', modules: [{ id: 'B', type: 'BREADBOARD' }], connections: [] }); manager.highlight('B'); frame?.(0)
+    manager.syncScene([{ id: 'B', type: 'BREADBOARD' }], []); manager.highlight('B'); frame?.(0)
     const stroke = manager.models.get('B')!.children.find((child) => child.userData.isOutline)!.children[0]
     assert.ok(stroke instanceof LineSegments2, 'native WebGL one-pixel lines cannot render the requested 2px border')
     assert.equal(stroke.material.linewidth, 2)

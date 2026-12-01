@@ -1,24 +1,23 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { defineComponent, nextTick, ref } from 'vue'
-import { createPinia } from 'pinia'
+import { nextTick } from 'vue'
+import { createPinia, setActivePinia } from 'pinia'
 import { useUiStore } from '../../src/stores/workbench/ui'
 import { useWorkspaceStore } from '../../src/stores/workbench/workspace'
-import { useCircuitStore } from '../../src/stores/documents/circuit'
+import { useNativeWorkbench } from '../../src/composables/workbench/useNativeWorkbench'
+import type { DesignEdit, NativeSchematic } from '../../src/components/workbench/execution/nativeDesign'
 import {useStationStore} from '../../src/stores/lab/station'
 import {stationFixture} from '../helpers/station'
 import { useInstrumentStore } from '../../src/stores/lab/instrument'
 import { windowDefinitions } from '../../src/types/windows'
 import { GENERATOR_LAYOUT, GENERATOR_CH1, GENERATOR_CH2, GENERATOR_SYNC } from '../../src/three/instruments/FunctionGeneratorArtwork'
 import { loadSfc, mountSfc, dispatch } from '../helpers/vueSfc'
-import { useWireRouting } from '../../src/composables/editor/useWireRouting'
 
 test('workspace toolbar keeps editing modes separate from the ordered instrument launchers', async () => {
   const oldWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
   const listeners = new Set<unknown>()
   Object.defineProperty(globalThis, 'window', { configurable: true, value: { matchMedia: () => ({ matches: false, addEventListener: (_: string, f: unknown) => listeners.add(f), removeEventListener: (_: string, f: unknown) => listeners.delete(f) }) } })
-  const pinia = createPinia(), workspace = useWorkspaceStore(pinia), ui = useUiStore(pinia), circuit = useCircuitStore(pinia)
-  circuit.createDraft()
+  const pinia = createPinia(), workspace = useWorkspaceStore(pinia), ui = useUiStore(pinia)
   const view = mountSfc(await loadSfc('components/workbench/chrome/ToolRail.vue'), pinia)
   const toolbar = mountSfc(await loadSfc('components/workbench/chrome/WorkspaceViewBar.vue'), pinia)
   try {
@@ -26,7 +25,7 @@ test('workspace toolbar keeps editing modes separate from the ordered instrument
     const labels = (surface: typeof view) => surface.all().filter(node => node.tag === 'button').map(node => node.props['aria-label'])
     const tools = ['Select', 'Wire', 'Move', 'Rotate']
     const instruments = ['Power Supply', 'Probe', 'Scope', 'Function Generator']
-    assert.deepEqual(labels(toolbar).filter(Boolean), tools)
+    assert.deepEqual(labels(toolbar).filter(Boolean), [...tools, 'Fit assembly'])
     assert.deepEqual(labels(view).slice(0, 5), ['Projects and navigation', 'Circuit editing', 'Component library', 'Lab results', 'Lab execution'])
     assert.deepEqual(labels(view).slice(5, 9), instruments)
     const launchers = instruments.map(name => view.find('button', 'aria-label', name))
@@ -41,11 +40,11 @@ test('workspace toolbar keeps editing modes separate from the ordered instrument
       assert.equal(toolButton.props['aria-pressed'], true)
       workspace.zoomAreaActive = true
       await nextTick()
-      assert.equal(toolButton.props['aria-pressed'], false)
-      const before = JSON.stringify(workspace.$state), graph = JSON.stringify(circuit.$state)
+      assert.equal(toolButton.props['aria-pressed'], true)
+      const before = JSON.stringify(workspace.$state)
       for (const launcher of launchers) {
         dispatch(launcher, 'onClick'); await nextTick()
-        assert.equal(JSON.stringify(workspace.$state), before); assert.equal(JSON.stringify(circuit.$state), graph)
+        assert.equal(JSON.stringify(workspace.$state), before)
       }
     }
     assert.deepEqual(ui.windows.map(window => window.kind), ['power-supply', 'monitor', 'oscilloscope', 'generator'])
@@ -57,82 +56,117 @@ test('workspace toolbar keeps editing modes separate from the ordered instrument
   }
 })
 
-test('every launcher preserves a live wire draft and reuses its floating window', async () => {
+test('each instrument launcher reopens its own window without touching the native schematic', async context => {
   const oldWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
-  Object.defineProperty(globalThis, 'window', { configurable: true, value: { matchMedia: () => ({ matches: true, addEventListener() {}, removeEventListener() {} }) } })
-  const pinia = createPinia(), workspace = useWorkspaceStore(pinia), ui = useUiStore(pinia), circuit = useCircuitStore(pinia)
-  circuit.createDraft()
-  const source = circuit.placeModule('DIGITAL_SWITCH', { x: 0, y: 0, z: 0 })
-  let routing!: ReturnType<typeof useWireRouting>
-  const draftView = mountSfc(defineComponent({ setup() { routing = useWireRouting(ref<HTMLCanvasElement>(), () => undefined); return () => null } }), pinia)
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: {
+    matchMedia: () => ({ matches: true, addEventListener() {}, removeEventListener() {} }),
+  } })
+  context.after(() => {
+    if (oldWindow) Object.defineProperty(globalThis, 'window', oldWindow)
+    else Reflect.deleteProperty(globalThis, 'window')
+  })
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  const ui = useUiStore(), native = useNativeWorkbench()
+  const drawing = supplyFixture(), edits: DesignEdit[] = []
+  native.setSchematic('main', drawing, edit => edits.push(edit))
   const view = mountSfc(await loadSfc('components/workbench/chrome/ToolRail.vue'), pinia)
   try {
-    routing.connect(`${source}.OUT`)
-    assert.equal(routing.drawing.value, true)
-    const workspaceState = JSON.stringify(workspace.$state), circuitState = JSON.stringify(circuit.$state)
     for (const [label, kind] of [['Power Supply', 'power-supply'], ['Probe', 'monitor'], ['Scope', 'oscilloscope'], ['Function Generator', 'generator']] as const) {
       const button = view.find('button', 'aria-label', label)
-      dispatch(button, 'onClick'); await nextTick()
-      assert.equal(routing.drawing.value, true, `${label} must keep the in-progress wire`)
-      assert.equal(JSON.stringify(workspace.$state), workspaceState)
-      assert.equal(JSON.stringify(circuit.$state), circuitState)
-      const instrument = ui.windows.find(window => window.kind === kind)!
-      assert.equal(instrument.open, true)
+      dispatch(button, 'onClick')
+      await nextTick()
+      const window = ui.windows.find(candidate => candidate.kind === kind)!
+      assert.equal(window.open, true)
       ui.closeWindow(kind)
-      dispatch(button, 'onClick'); await nextTick()
-      assert.equal(ui.windows.filter(window => window.kind === kind).length, 1)
-      assert.equal(instrument.open, true); assert.equal(instrument.activation, 2)
+      dispatch(button, 'onClick')
+      await nextTick()
+      assert.equal(ui.windows.filter(candidate => candidate.kind === kind).length, 1)
+      assert.equal(window.open, true)
+      assert.equal(window.activation, 2)
     }
-  } finally {
-    view.app.unmount(); draftView.app.unmount()
-    if (oldWindow) Object.defineProperty(globalThis, 'window', oldWindow); else Reflect.deleteProperty(globalThis, 'window')
+    assert.equal(native.nativeSchematic.value, drawing)
+    assert.deepEqual(edits, [])
+  } finally { view.app.unmount() }
+})
+
+test('supply controls route one edit to the selected native source and display committed voltage only', async () => {
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  const native = useNativeWorkbench(), instrument = useInstrumentStore()
+  const drawing = supplyFixture(), edits: DesignEdit[] = []
+  const publish = (schematic: NativeSchematic) => native.setSchematic('main', schematic, edit => edits.push(edit))
+  publish(drawing)
+  const view = mountSfc(await loadSfc('components/instruments/PowerSupplyWindow.vue'), pinia)
+  const currentInstrument = JSON.stringify(instrument.$state)
+  try {
+    assert.match(view.text(), /NO SUPPLY SELECTED/)
+    const choose = view.find('select', 'aria-label', 'Native DC supply').props['onUpdate:modelValue'] as (id: string) => void
+    choose('first')
+    await nextTick()
+    dispatch(view.find('input', 'aria-label', 'Voltage knob'), 'onChange', '5.5')
+    assert.deepEqual(edits, [{ kind: 'set_component_parameter', instance: 'first', parameter: 'voltage', value: '5.5', unit: 'volt' }])
+    const afterVoltage = structuredClone(drawing)
+    afterVoltage.instances![0].parameters[0].value = '5.5'
+    for (const [revision, expected] of [[afterVoltage, 5.5], [drawing, 5], [afterVoltage, 5.5]] as const) {
+      publish(revision)
+      await nextTick()
+      assert.equal(view.find('input', 'aria-label', 'Voltage setpoint').props.value, expected)
+    }
+    choose('second')
+    await nextTick()
+    dispatch(view.find('input', 'aria-label', 'Requested current limit'), 'onChange', '2')
+    dispatch(view.find('button', 'aria-label', 'Power switch'), 'onClick')
+    assert.deepEqual(edits.slice(1), [
+      { kind: 'set_requested_current_limit', instance: 'second', ampere: '2' },
+      { kind: 'set_initial_control', instance: 'second', control: 'state', value: '1' },
+    ])
+    publish({ ...afterVoltage, initial_controls: [{ instance: 'second', control: 'state', value: '1' }] })
+    await nextTick()
+    assert.match(view.text(), /LOCAL SETPOINTS/)
+    assert.match(view.text(), /NO TELEMETRY/)
+    const wattage = view.all().filter(node => node.props.class === 'supply-reading').at(-1)!
+    assert.equal(wattage.children.find(node => node.tag === 'b')!.text, '—')
+    assert.equal(JSON.stringify(instrument.$state), currentInstrument)
+    publish({ ...drawing, instances: [] })
+    await nextTick()
+    assert.match(view.text(), /NO SUPPLY SELECTED/)
+  } finally { view.app.unmount() }
+})
+
+test('an out-of-range supply draft and a schematic without a source never emit native edits', async () => {
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  const native = useNativeWorkbench(), edits: DesignEdit[] = []
+  const drawing = supplyFixture()
+  native.setSchematic('main', { ...drawing, instances: drawing.instances?.slice(0, 1) }, edit => edits.push(edit))
+  const view = mountSfc(await loadSfc('components/instruments/PowerSupplyWindow.vue'), pinia)
+  try {
+    dispatch(view.find('input', 'aria-label', 'Voltage setpoint'), 'onChange', '16')
+    await nextTick()
+    assert.equal(edits.length, 0)
+    assert.ok(view.find('p', 'role', 'alert'))
+    native.setSchematic('alternative', { ...drawing, instances: [] }, edit => edits.push(edit))
+    await nextTick()
+    assert.match(view.text(), /NO SUPPLY SELECTED/)
+    assert.ok(view.find('fieldset', 'aria-label', 'Local supply setpoint controls').props.disabled)
+  } finally { view.app.unmount() }
+})
+
+function supplyFixture(): NativeSchematic {
+  return {
+    kind: 'schematic', sheets: [{ id: 'main', name: 'Main' }], symbols: [], points: [], wires: [],
+    instances: ['first', 'second'].map(id => ({
+      id, reference: id, library: 'cirnet-standard', component: 'CIRNET-DC-SUPPLY', revision: 'r1', variant: 'standard',
+      parameters: [{ id: 'voltage', value: '5', unit: 'volt' }],
+    })),
+    initial_controls: [{ instance: 'second', control: 'state', value: '0' }],
   }
-})
-
-test('supply controls update canonical properties once, following selection, Undo/Redo and deletion', async () => {
-  const pinia = createPinia(), circuit = useCircuitStore(pinia), workspace = useWorkspaceStore(pinia), instrument = useInstrumentStore(pinia)
-  circuit.createDraft()
-  const first = circuit.placeModule('POWER_SUPPLY', { x: 0, y: 0, z: 0 }), second = circuit.placeModule('POWER_SUPPLY', { x: 4, y: 0, z: 0 })
-  const view = mountSfc(await loadSfc('components/instruments/PowerSupplyWindow.vue'), pinia)
-  const initialInstrument = JSON.stringify(instrument.$state)
-  try {
-    assert.match(view.text(), /NO SUPPLY SELECTED/)
-    workspace.selectModule(first); await nextTick(); circuit.past = []
-    assert.doesNotMatch(view.text(), /NO SUPPLY SELECTED/)
-    dispatch(view.find('input', 'aria-label', 'Voltage knob'), 'onChange', '5.5'); await nextTick()
-    assert.equal(circuit.graph!.modules[0].properties!.voltage_v, 5.5); assert.equal(circuit.past.length, 1)
-    circuit.undo(); await nextTick(); assert.equal(view.find('input', 'aria-label', 'Voltage setpoint').props.value, 0)
-    circuit.redo(); await nextTick(); assert.equal(view.find('input', 'aria-label', 'Voltage setpoint').props.value, 5.5)
-    workspace.selectModule(second); await nextTick()
-    dispatch(view.find('input', 'aria-label', 'Current limit'), 'onChange', '2'); dispatch(view.find('button', 'aria-label', 'Power switch'), 'onClick'); await nextTick()
-    assert.equal(circuit.graph!.modules[1].properties!.current_limit_a, 2); assert.equal(circuit.graph!.modules[1].properties!.power_on, true)
-    assert.equal(circuit.graph!.modules[0].properties!.current_limit_a, 0)
-    assert.match(view.text(), /LOCAL SETPOINTS/); assert.match(view.text(), /NO TELEMETRY/)
-    const wattRow = view.all().filter(node => node.props.class === 'supply-reading').at(-1)!
-    assert.equal(wattRow.children.find(node => node.tag === 'b')!.text, '—', 'power is never computed from voltage/current setpoints')
-    assert.equal(JSON.stringify(instrument.$state), initialInstrument, 'supply state must stay in Circuit Graph')
-    circuit.removeModule(second); await nextTick(); assert.match(view.text(), /NO SUPPLY SELECTED/)
-  } finally { view.app.unmount() }
-})
-
-test('invalid supply input cannot commit a graph edit; non-supply selection never binds implicitly', async () => {
-  const pinia = createPinia(), circuit = useCircuitStore(pinia), workspace = useWorkspaceStore(pinia)
-  circuit.createDraft(); const id = circuit.placeModule('POWER_SUPPLY', { x: 0, y: 0, z: 0 })
-  workspace.selectModule(id)
-  const view = mountSfc(await loadSfc('components/instruments/PowerSupplyWindow.vue'), pinia)
-  try {
-    const before = circuit.snapshot(), history = circuit.past.length
-    dispatch(view.find('input', 'aria-label', 'Voltage setpoint'), 'onChange', '16'); await nextTick()
-    assert.equal(circuit.snapshot(), before); assert.equal(circuit.past.length, history); assert.ok(view.find('p', 'role', 'alert'))
-    workspace.selectModule(null); await nextTick(); assert.match(view.text(), /NO SUPPLY SELECTED/)
-    const led = circuit.placeModule('LED', { x: 3, y: 0, z: 0 }); workspace.selectModule(led); await nextTick()
-    assert.match(view.text(), /NO SUPPLY SELECTED/)
-  } finally { view.app.unmount() }
-})
+}
 
 test('generator renders two independent configuration previews and shared controls without applying output', async () => {
-  const pinia = createPinia(), instrument = useInstrumentStore(pinia), circuit = useCircuitStore(pinia)
-  circuit.createDraft();const station=useStationStore(pinia),target=stationFixture();target.capabilities!.instrument_capabilities.generator.channels=2;station.setStations([target])
+  const pinia = createPinia(), instrument = useInstrumentStore(pinia)
+  const station=useStationStore(pinia),target=stationFixture();target.capabilities!.instrument_capabilities.generator.channels=2;station.setStations([target])
   const view = mountSfc(await loadSfc('components/instruments/GeneratorWindow.vue'), pinia)
   try {
     for (const label of ['CONFIGURATION PREVIEW', 'PLAN CONFIGURATION ONLY', 'CH1', 'CH2', 'FUNCTION', 'Frequency', 'Amplitude', 'Offset', 'Duty', 'Phase', ...GENERATOR_LAYOUT.buttons.map(b => b.label), ...GENERATOR_LAYOUT.outputs.map(o => o.label)]) assert.ok(view.text().includes(label), label)
@@ -144,10 +178,10 @@ test('generator renders two independent configuration previews and shared contro
     const root = view.all().find(node => node.props.class === 'generator-instrument')!
     const style = root.props.style as Record<string, string>
     assert.equal(style['--generator-ch1'], GENERATOR_CH1); assert.equal(style['--generator-ch2'], GENERATOR_CH2); assert.equal(style['--generator-sync'], GENERATOR_SYNC)
-    const before = JSON.stringify(instrument.$state), graph = circuit.snapshot()
+    const before = JSON.stringify(instrument.$state)
     dispatch(view.find('button', 'aria-label', 'Select CH2 configuration'), 'onClick'); await nextTick()
     assert.equal(view.find('button', 'aria-label', 'Select CH2 configuration').props['aria-pressed'], true)
-    assert.equal(JSON.stringify(instrument.$state), before); assert.equal(circuit.snapshot(), graph)
+    assert.equal(JSON.stringify(instrument.$state), before)
     const ch2 = Reflect.get(instrument.generator, 'channel2')
     assert.ok(ch2 && ch2 !== instrument.generator)
     instrument.generator.frequency = 2500; await nextTick()

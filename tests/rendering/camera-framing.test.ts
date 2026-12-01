@@ -7,10 +7,10 @@ test('camera framing uses a wide viewport for two separated committed instrument
   const manager = createSceneManager({ renderer: { setSize() {}, render() {}, dispose() {} }, requestFrame: () => 1, cancelFrame() {} })
   try {
     manager.resize(1680, 620)
-    manager.syncGraph({ schema_version: '1.0', circuit_id: 'tight-fit', modules: [
+    manager.syncScene([
       { id: 'A', type: 'OSCILLOSCOPE', position: { x: -15, y: 0, z: 0 } },
       { id: 'B', type: 'FUNCTION_GENERATOR', position: { x: 15, y: 0, z: 0 } },
-    ], connections: [] })
+    ], [])
     assert.equal(manager.fitCircuit(), true)
     manager.camera.updateMatrixWorld(true)
     const projected = new Box3()

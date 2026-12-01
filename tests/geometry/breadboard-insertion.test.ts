@@ -5,14 +5,14 @@ import { getPartForType, MM_TO_WORLD as mm, physicalDescriptorForPart } from '..
 import { getBreadboardTopology } from '../../src/electrical/connectivity/BreadboardTopology'
 import { moduleLocalToWorld, moduleWorldPose, worldToModuleLocal } from '../../src/electrical/mounting/modulePose'
 import { isFlexibleMount, moduleRigidLeadSegments, resolveFlexibleGeometry, solveFlexibleMount } from '../../src/electrical/mounting/flexibleGeometry'
-import { solveMounting, validateMountBindings } from '../../src/electrical/mounting/mounting'
+import { solveMounting } from '../../src/electrical/mounting/mounting'
 import { fixedPackageLeadPath, rigidPackageLeadStations } from '../../src/electrical/mounting/rigidPackageLeads'
 import { boardContactMechanics, conductorFitsContactCavity, validateBoardConductorSegment } from '../../src/geometry/breadboard/BreadboardMechanicalProfile'
 import { addBreadboardHousing, BREADBOARD_PLASTIC_COLOR } from '../../src/three/breadboard/BreadboardHousing'
 import { addPackageModel, packagePinAnchor } from '../../src/three/package/PackageModel'
 import { updateMountedPackageInsertion } from '../../src/three/package/MountedPackageInsertion'
 import { disposeObject } from '../../src/three/ComponentModel'
-import type { CircuitModule } from '../../src/types/circuit'
+import type { ComponentPose } from '../../src/types/circuit'
 
 const near = (a: number, b: number) => assert.ok(Math.abs(a-b) < 2e-7, `${a} != ${b}`)
 const point = (p: readonly number[]) => ({ x:p[0],y:p[1],z:p[2] })
@@ -53,11 +53,12 @@ test('new rigid family sweeps remain in their own cavities after board move and 
   for(const type of types){
     const part=getPartForType(type); assert.ok(part,`part ${type}`)
     for(const boardType of ['BREADBOARD','BREADBOARD_630']){
-      const board:CircuitModule={id:'BB',type:boardType,position:{x:3,y:.4,z:-2},rotation:37}
+      const board:ComponentPose={id:'BB',type:boardType,position:{x:3,y:.4,z:-2},rotation:37}
       const desired=moduleLocalToWorld({x:0,y:.309,z:0},board),candidate=solveMounting(type,desired,37,[board])
       assert.ok(candidate?.valid,`${type}: ${candidate?.reason}`)
-      const module:CircuitModule={id:'P',type,mount:candidate.mount},modules=[board,module]
-      assert.doesNotThrow(()=>validateMountBindings({schema_version:'1.2',circuit_id:'deep',modules,connections:[]}),type)
+      const module:ComponentPose={id:'P',type,mount:candidate.mount},modules=[board,module]
+      assert.deepEqual(candidate.mount.contacts.map(binding => binding.pinId), part.package.pins.map(pin => pin.id), type)
+      assert.equal(new Set(candidate.mount.contacts.map(binding => binding.contactId)).size, part.package.pins.length, type)
       let segments:ReturnType<typeof moduleRigidLeadSegments>=[]
       assert.doesNotThrow(()=>{segments=moduleRigidLeadSegments(module,modules)},type)
       const group=new Group(); addPackageModel(group,module,part)
@@ -79,9 +80,9 @@ test('new rigid family sweeps remain in their own cavities after board move and 
 })
 
 test('flexible leads bury only metal and packagePinAnchor stays at the canonical contact',()=>{
-  const board:CircuitModule={id:'BB',type:'BREADBOARD'},part=getPartForType('GENERIC_RESISTOR')!
+  const board:ComponentPose={id:'BB',type:'BREADBOARD'},part=getPartForType('GENERIC_RESISTOR')!
   const solved=solveFlexibleMount(part.editorType,'BB','terminal:C:10','terminal:C:14',[board]);assert.ok(solved.valid,solved.reason)
-  const module:CircuitModule={id:'R',type:part.editorType,mount:solved.mount!},geometry=resolveFlexibleGeometry(module,part,board)
+  const module:ComponentPose={id:'R',type:part.editorType,mount:solved.mount!},geometry=resolveFlexibleGeometry(module,part,board)
   assert.ok(isFlexibleMount(module.mount))
   for(const lead of geometry.leads){
     near(lead.path.points.at(-1)!.y,.330-3*mm)
@@ -100,8 +101,8 @@ test('short declared lead budgets are rejected instead of extending exact metal 
 })
 
 test('moving a rigid preview within one profile retains buffers and detaching restores a free metal tip',()=>{
-  const board:CircuitModule={id:'BB',type:'BREADBOARD'},part=getPartForType('GENERIC_RESISTOR')!,first=solveMounting(part.editorType,{x:-1,y:.309,z:-.715},0,[board])!
-  const module:CircuitModule={id:'R',type:part.editorType,mount:first.mount},group=new Group();addPackageModel(group,module,part)
+  const board:ComponentPose={id:'BB',type:'BREADBOARD'},part=getPartForType('GENERIC_RESISTOR')!,first=solveMounting(part.editorType,{x:-1,y:.309,z:-.715},0,[board])!
+  const module:ComponentPose={id:'R',type:part.editorType,mount:first.mount},group=new Group();addPackageModel(group,module,part)
   try{
     updateMountedPackageInsertion(group,module,[board,module])
     const mesh=group.getObjectByName('package-lead-A')!.getObjectByName('lead-metal') as Mesh,geometry=mesh.geometry

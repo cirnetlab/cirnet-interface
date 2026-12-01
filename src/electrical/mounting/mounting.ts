@@ -1,10 +1,8 @@
-import type { CircuitGraph, CircuitModule, MountBinding, Point3 } from '../../types/circuit'
+import type { ComponentPose, MountBinding, Point3 } from '../../types/circuit'
 import { getPartForType, getPartForModule, MM_TO_WORLD, type PinnedPartDescriptor } from '../../data/partCatalog'
 import { getBreadboardTopology, type BreadboardTopology, type BreadboardContact } from '../connectivity/BreadboardTopology'
 import { moduleLocalToWorld, moduleWorldPose, worldToModuleLocal } from './modulePose'
-import { bodiesOverlap, isFlexibleMount, moduleBodyEnvelope, moduleLeadsHitBody, moduleLeadsIntersect, moduleRigidLeadSegments, resolveFlexibleGeometry } from './flexibleGeometry'
-import { validateProperties } from '../../data/editorCatalog'
-import { parseStructural } from '../../contracts/structural'
+import { bodiesOverlap, moduleBodyEnvelope, moduleLeadsHitBody, moduleLeadsIntersect, moduleRigidLeadSegments } from './flexibleGeometry'
 
 const EPS = 0.00001
 export interface MountCandidate {
@@ -24,7 +22,7 @@ function contactAt(topology: BreadboardTopology, position: Point3) {
   return contact && distance(position, point(contact.localPosition)) < EPS ? contact : undefined
 }
 
-function inspectMount(module: CircuitModule, board: CircuitModule, mount: MountBinding, modules: CircuitModule[]): { pins: MountCandidate['pins']; reason: string } {
+function inspectMount(module: ComponentPose, board: ComponentPose, mount: MountBinding, modules: ComponentPose[]): { pins: MountCandidate['pins']; reason: string } {
   const part = getPartForType(module.type, mount), topology = getBreadboardTopology(board.type)
   if (!part || !topology || !part.package.footprint.mountable) return { pins: [], reason: 'This part has no breadboard footprint.' }
   const pose = { position: mount.pose.position, rotation: mount.pose.rotation }
@@ -41,7 +39,7 @@ function inspectMount(module: CircuitModule, board: CircuitModule, mount: MountB
     return { pinId: pin.id, position: moduleLocalToWorld(local, board), contactId: contact?.contactId ?? null, valid }
   })
   // Full three-dimensional envelopes are shared with flexible authoring.
-  const candidateModule: CircuitModule = { ...module, mount }
+  const candidateModule: ComponentPose = { ...module, mount }
   delete candidateModule.position; delete candidateModule.rotation
   const context = modules.filter(item => item.id !== module.id).concat(candidateModule)
   if(!reason&&part.package.boardInsertion){
@@ -57,7 +55,7 @@ function inspectMount(module: CircuitModule, board: CircuitModule, mount: MountB
   return { pins, reason }
 }
 
-export function solveMounting(type: string, desired: Point3, rotation: number, modules: CircuitModule[], activeId = 'PLACE', pinned?: PinnedPartDescriptor): MountCandidate | null {
+export function solveMounting(type: string, desired: Point3, rotation: number, modules: ComponentPose[], activeId = 'PLACE', pinned?: PinnedPartDescriptor): MountCandidate | null {
   const existing = pinned ? undefined : modules.find(module => module.id === activeId && module.type === type)
   const part = existing ? getPartForModule(existing) : getPartForType(type, pinned)
   if (!part?.package.footprint.mountable || !part.package.pins.length) return null
@@ -82,41 +80,4 @@ export function solveMounting(type: string, desired: Point3, rotation: number, m
     }
   }
   return best
-}
-
-export function validateMountBindings(graph: CircuitGraph): void {
-  const occupied = new Set<string>()
-  for (const module of graph.modules) {
-    const part = getPartForModule(module), mount = module.mount
-    if (module.physicalDescriptor !== undefined && (graph.schema_version !== '1.2' || !part)) throw Error('Free physical descriptors require CircuitGraph 1.2 and a canonical package.')
-    if (part && graph.schema_version !== '1.1' && graph.schema_version !== '1.2') throw new Error('Physical parts require schema 1.1 or 1.2.')
-    if(part)validateProperties(module.type,{...part.editor.defaults,...module.properties})
-    if (!mount) continue
-    if (!part || graph.schema_version !== '1.1' && graph.schema_version !== '1.2') throw new Error('Mount requires a physical part and schema 1.1 or 1.2.')
-    for(const binding of mount.contacts){const key=JSON.stringify([mount.boardId,binding.contactId]);if(occupied.has(key))throw Error('A physical hole is already occupied.');occupied.add(key)}
-    if(isFlexibleMount(mount)){
-      if(graph.schema_version!=='1.2')throw Error('Flexible assemblies require CircuitGraph 1.2.')
-      parseStructural(mount.version === 2 ? 'FlexibleMountV2' : 'FlexibleMountV1',mount,'editor')
-      const board=graph.modules.find(b=>b.id===mount.boardId)
-      if(!board)throw Error('Mount references a missing breadboard.')
-      resolveFlexibleGeometry(module,part,board)
-      continue
-    }
-    if (module.position !== undefined || module.rotation !== undefined) throw new Error('Mounted pose must only come from its mount binding.')
-    const exactKeys = (obj: unknown, names: string[]) => !!obj && typeof obj === 'object' && !Array.isArray(obj) && Object.keys(obj).length === names.length && Object.keys(obj).every(k => names.includes(k))
-    if (!exactKeys(mount, ['kind', 'version', 'boardId', 'partId', 'partRevision', 'packageId', 'packageRevision', 'pose', 'contacts']) || mount.kind !== 'breadboard' || mount.version !== 1 || mount.partId !== part.id || mount.partRevision !== part.revision || mount.packageId !== part.package.id || mount.packageRevision !== part.package.revision) throw new Error('Invalid mount definition/package revision.')
-    if (!exactKeys(mount.pose, ['position', 'rotation']) || !exactKeys(mount.pose.position, ['x', 'y', 'z']) || ![...Object.values(mount.pose.position), mount.pose.rotation].every(n => typeof n === 'number' && Number.isFinite(n)) || !Array.isArray(mount.contacts)) throw new Error('Invalid mount pose or contacts.')
-    const board = graph.modules.find(b => b.id === mount.boardId)
-    if (!board || board.mount) throw new Error('Mount references a missing breadboard.')
-    const result = inspectMount(module, board, mount, graph.modules)
-    if (result.reason) throw new Error(`Invalid mount: ${result.reason}`)
-    if (mount.contacts.length !== part.package.pins.length || new Set(mount.contacts.map(c => c.pinId)).size !== mount.contacts.length || mount.contacts.some(c => !exactKeys(c, ['kind', 'version', 'pinId', 'contactId']) || c.kind !== 'pin-contact' || c.version !== 1 || !result.pins.some(p => p.pinId === c.pinId && p.contactId === c.contactId))) throw new Error('Mount pin/contact binding does not match the footprint.')
-  }
-  const bodies=graph.modules.flatMap(module=>{const body=moduleBodyEnvelope(module,graph.modules);return body?[{module,body}]:[]})
-  for(let i=0;i<bodies.length;i++)for(let j=i+1;j<bodies.length;j++)if((bodies[i].module.mount||bodies[j].module.mount)&&bodiesOverlap(bodies[i].body,bodies[j].body))throw Error('Physical component bodies overlap.')
-  // Legacy logical modules have no physical lead geometry. Resolve eligibility
-  // once so large logical-only imports never enter a quadratic metal scan.
-  const leadModules=graph.modules.filter(module=>isFlexibleMount(module.mount)||!!getPartForModule(module)?.package.shape)
-  for(const module of leadModules)for(const other of bodies)if(other.module.id!==module.id&&moduleLeadsHitBody(module,graph.modules,other.body))throw Error('Physical lead intersects another component body.')
-  for(let i=0;i<leadModules.length;i++)for(let j=i+1;j<leadModules.length;j++)if(moduleLeadsIntersect(leadModules[i]!,leadModules[j]!,graph.modules))throw Error('Physical leads intersect another component lead.')
 }

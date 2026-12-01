@@ -39,11 +39,11 @@ test('canonical resistance changes update five bands through the store and retai
   const id = store.placeModule('RESISTOR_AXIAL', { x: 0, y: 0, z: 0 }), other = store.placeModule('RESISTOR_AXIAL', { x: 2, y: 0, z: 0 })
   const manager = createSceneManager({ renderer: { setSize() {}, render() {}, dispose() {} }, requestFrame: () => 1, cancelFrame() {} })
   try {
-    manager.syncGraph(store.graph)
+    manager.syncScene(store.graph?.modules ?? [], store.graph?.connections ?? [])
     const model = manager.models.get(id)!, body = model.getObjectByName('package-body'), otherModel = manager.models.get(other)
     const initialOther = JSON.parse(JSON.stringify(store.graph!.modules[1].properties))
     for (const [value, expected] of [[1000, ['704725','1c1d20','1c1d20','704725','704725']], [4700, ['e9c83e','824986','1c1d20','704725','704725']]] as const) {
-      store.updateModuleProperties(id, { resistanceOhms: value }); manager.syncGraph(store.graph)
+      store.updateModuleProperties(id, { resistanceOhms: value }); manager.syncScene(store.graph?.modules ?? [], store.graph?.connections ?? [])
       const changed = manager.models.get(id)!
       const bands = changed.children.filter(child => child.userData.resistorBand)
       assert.equal(bands.length, 5)

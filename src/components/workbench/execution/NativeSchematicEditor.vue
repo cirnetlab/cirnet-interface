@@ -2,15 +2,25 @@
 import { computed, ref, watch } from 'vue'
 import WorkbenchIcon from '../chrome/WorkbenchIcon.vue'
 import { fitSchematicCoordinates } from '../schematicLayout'
+import { useWorkspaceStore } from '../../../stores/workbench/workspace'
 import type { DesignEdit, NativeComponentVariant, NativeSchematic } from './nativeDesign'
 
-const props = defineProps<{ design: NativeSchematic; variants: NativeComponentVariant[]; disabled: boolean }>()
-const emit = defineEmits<{ edit: [edit: DesignEdit]; readCatalog: [] }>()
+const props = defineProps<{ design: NativeSchematic; variants: NativeComponentVariant[]; disabled: boolean; requestedPart?: { type: string } }>()
+const emit = defineEmits<{
+  edit: [edit: DesignEdit]
+  readCatalog: []
+  dropCatalog: [type: string, sheet: string, position: [number, number]]
+}>()
 const sheet = ref('')
 const drawing = ref<SVGSVGElement>()
+const workspace = useWorkspaceStore()
+const wiring = computed(() => workspace.tool === 'wire')
 const selection = ref('')
 const wireStart = ref('')
 const wireEnd = ref('')
+const annotationId = ref('')
+const annotationDraft = ref('')
+const annotationInput = ref<HTMLTextAreaElement>()
 const component = ref('')
 const reference = ref('')
 const controlId = ref('')
@@ -22,7 +32,9 @@ const key = (symbol: NativeSchematic['symbols'][number]) => JSON.stringify([symb
 const symbols = computed(() => props.design.symbols.filter(symbol => symbol.sheet === sheet.value))
 const points = computed(() => props.design.points.filter(point => point.sheet === sheet.value))
 const wires = computed(() => props.design.wires.filter(wire => wire.sheet === sheet.value))
+const annotations = computed(() => props.design.annotations?.filter(annotation => annotation.sheet === sheet.value) ?? [])
 const selected = computed(() => symbols.value.find(symbol => key(symbol) === selection.value))
+const parameters = computed(() => props.design.instances?.find(instance => instance.id === selected.value?.instance)?.parameters ?? [])
 const variantKey = (variant: Pick<NativeComponentVariant, 'library' | 'component' | 'revision' | 'variant'>) =>
   JSON.stringify([variant.library, variant.component, variant.revision, variant.variant])
 const selectedVariant = computed(() => props.variants.find(variant => variantKey(variant) === component.value))
@@ -42,6 +54,7 @@ const fit = computed(() => fitSchematicCoordinates([
   ...symbols.value.map(symbol => symbol.position),
   ...points.value.map(point => point.position),
   ...wires.value.flatMap(wire => wire.bends),
+  ...annotations.value.map(annotation => annotation.position),
 ]))
 const at = (position: [string, string]) => fit.value.position(position)
 const pointPositions = computed(() => new Map(points.value.map(point => [point.id, point.position])))
@@ -54,7 +67,20 @@ const wireLines = computed(() => wires.value.flatMap(wire => {
 watch(() => props.design.sheets, sheets => {
   if (!sheets.some(item => item.id === sheet.value)) sheet.value = sheets[0]?.id ?? ''
 }, { immediate: true })
-watch(sheet, () => { selection.value = wireStart.value = wireEnd.value = '' })
+watch(() => props.requestedPart, request => {
+  if (request?.type === 'LABEL') { editAnnotation(''); return }
+  const variant = props.variants.find(part => part.catalog_type === request?.type)
+  if (!variant) return
+  component.value = variantKey(variant)
+  if (!reference.value || props.design.symbols.some(symbol => symbol.reference === reference.value)) {
+    const used = new Set(props.design.symbols.map(symbol => symbol.reference))
+    let index = 1
+    while (used.has('U' + index)) index++
+    reference.value = 'U' + index
+  }
+}, { immediate: true })
+watch(sheet, () => { selection.value = wireStart.value = wireEnd.value = annotationId.value = ''; annotationDraft.value = '' })
+watch(wiring, enabled => { if (!enabled) wireStart.value = wireEnd.value = '' })
 watch(selected, () => { controlId.value = '' })
 watch(controlId, id => {
   controlWord.value = props.design.initial_controls?.find(
@@ -71,10 +97,39 @@ function move(delta_nm: [number, number]) {
   const { instance, placement } = selected.value
   emit('edit', { kind: 'move_symbol', instance, placement, delta_nm })
 }
+function editAnnotation(id: string) {
+  const annotation = annotations.value.find(item => item.id === id)
+  annotationId.value = id
+  annotationDraft.value = annotation?.text ?? ''
+  annotationInput.value?.focus()
+}
+function saveAnnotation() {
+  if (!sheet.value || props.disabled || !annotationDraft.value.trim()) return
+  const annotation = annotations.value.find(item => item.id === annotationId.value)
+  const position_nm = annotation ? annotation.position.map(Number) as [number, number] : [positionX.value, positionY.value] as [number, number]
+  if (!position_nm.every(Number.isSafeInteger)) return
+  const id = annotation?.id ?? 'note-' + crypto.randomUUID()
+  emit('edit', { kind: 'set_annotation', id, sheet: sheet.value, position_nm, text: annotationDraft.value })
+  annotationId.value = id
+}
+
+function changeParameter(parameter: { id: string; unit: string; value: string }, event: Event) {
+  const input = event.target as HTMLInputElement
+  const value = input.value.trim()
+  if (!selected.value || props.disabled) return
+  if (!/^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(value) || !Number.isFinite(Number(value))) {
+    input.setCustomValidity('Enter a finite decimal value.')
+    input.reportValidity()
+    return
+  }
+  if (value !== parameter.value) emit('edit', {
+    kind: 'set_component_parameter', instance: selected.value.instance, parameter: parameter.id, unit: parameter.unit, value,
+  })
+}
 
 function beginDrag(event: PointerEvent, symbol: NativeSchematic['symbols'][number]) {
   const svg = drawing.value
-  if (props.disabled || event.button !== 0 || drag || !svg) return
+  if (props.disabled || wiring.value || event.button !== 0 || drag || !svg) return
   const matrix = svg.getScreenCTM()?.inverse()
   if (!matrix) return
   selection.value = key(symbol)
@@ -119,7 +174,7 @@ function connect() {
 }
 
 function connectPoint(id: string) {
-  if (props.disabled) return
+  if (props.disabled || !wiring.value) return
   if (!wireStart.value || wireStart.value === id) {
     wireStart.value = wireStart.value === id ? '' : id
     wireEnd.value = ''
@@ -154,16 +209,31 @@ function place() {
     },
   })
 }
+
+function dropComponent(event: DragEvent) {
+  const type = event.dataTransfer?.getData('application/x-cirnet-component')
+  if (!type || props.disabled || !sheet.value) return
+  const matrix = drawing.value?.getScreenCTM()?.inverse()
+  if (!matrix) return
+  const point = new DOMPoint(event.clientX, event.clientY).matrixTransform(matrix)
+  const origin = at(['0', '0'])
+  const position: [number, number] = [
+    Math.round((point.x - origin[0]) / fit.value.scale),
+    Math.round((point.y - origin[1]) / fit.value.scale),
+  ]
+  if (position.every(Number.isSafeInteger)) emit('dropCatalog', type, sheet.value, position)
+}
 </script>
 
 <template>
-  <section aria-label="Native schematic">
+  <section id="workbench-view-schematic" aria-label="Native schematic" tabindex="-1">
     <label>Sheet
       <select v-model="sheet">
         <option v-for="item in design.sheets" :key="item.id" :value="item.id">{{ item.name }}</option>
       </select>
     </label>
-    <svg ref="drawing" class="native-schematic" viewBox="0 0 600 230" aria-label="Schematic drawing"
+    <svg ref="drawing" class="native-schematic" :class="{ wiring }" viewBox="0 0 600 230" aria-label="Schematic drawing"
+      @dragover.prevent @drop.prevent="dropComponent"
       @pointermove="previewDrag" @pointerup="finishDrag" @pointercancel="finishDrag" @lostpointercapture="finishDrag">
       <polyline v-for="wire in wireLines" :key="wire.id" class="schematic-link" :points="wire.points" />
       <g v-for="symbol in symbols" :key="key(symbol)" :transform="symbolPosition(symbol)">
@@ -176,12 +246,18 @@ function place() {
         </foreignObject>
       </g>
       <circle v-for="point in points" :key="point.id" :cx="at(point.position)[0]" :cy="at(point.position)[1]" r="4"
-        role="button" :aria-label="'Connection point ' + point.id" :aria-pressed="wireStart === point.id"
-        :aria-disabled="disabled" :tabindex="disabled ? -1 : 0"
+        :role="wiring ? 'button' : undefined" :aria-label="'Connection point ' + point.id" :aria-pressed="wireStart === point.id"
+        :aria-disabled="disabled || !wiring" :tabindex="disabled || !wiring ? -1 : 0"
         @click="connectPoint(point.id)" @keydown.enter.prevent="connectPoint(point.id)"
         @keydown.space.prevent="connectPoint(point.id)">
         <title>{{ point.id }}</title>
       </circle>
+      <text v-for="annotation in annotations" :key="annotation.id"
+        :x="at(annotation.position)[0]" :y="at(annotation.position)[1]" class="native-annotation"
+        @click="editAnnotation(annotation.id)">
+        <tspan v-for="(line, index) in annotation.text.split('\n')" :key="index"
+          :x="at(annotation.position)[0]" :dy="index ? '1.2em' : 0">{{ line }}</tspan>
+      </text>
     </svg>
     <fieldset :disabled="disabled">
       <legend>Native components</legend>
@@ -203,6 +279,26 @@ function place() {
       <button type="button" :disabled="!selected" @click="selected && emit('edit', { kind: 'remove_component', instance: selected.instance })">
         Delete component
       </button>
+    </fieldset>
+    <fieldset :disabled="disabled">
+      <legend>Sheet annotations</legend>
+      <label>Annotation
+        <select :value="annotationId" @change="editAnnotation(($event.target as HTMLSelectElement).value)">
+          <option value="">New annotation</option>
+          <option v-for="annotation in annotations" :key="annotation.id" :value="annotation.id">{{ annotation.text.split('\n')[0] }}</option>
+        </select>
+      </label>
+      <label>Annotation text <textarea ref="annotationInput" v-model="annotationDraft" rows="3" /></label>
+      <button type="button" :disabled="!annotationDraft.trim()" @click="saveAnnotation">Save annotation</button>
+      <button type="button" :disabled="!annotationId" @click="emit('edit', { kind: 'remove_annotation', id: annotationId }); editAnnotation('')">Delete annotation</button>
+    </fieldset>
+    <fieldset v-if="parameters.length" :key="selected?.instance" :disabled="disabled">
+      <legend>Electrical properties for {{ selected?.reference }}</legend>
+      <label v-for="parameter in parameters" :key="parameter.id">
+        {{ parameter.id }} ({{ parameter.unit }})
+        <input :value="parameter.value" inputmode="decimal" @input="($event.target as HTMLInputElement).setCustomValidity('')"
+          @change="changeParameter(parameter, $event)">
+      </label>
     </fieldset>
     <fieldset v-if="selectedDefinition && (selectedDefinition.inputs.length || selectedDefinition.controls.length)" :disabled="disabled">
       <legend>Initial electrical state for {{ selected?.reference }}</legend>
@@ -255,9 +351,11 @@ function place() {
 
 <style scoped>
 .native-schematic { display: block; width: 100%; background: var(--wb-bg); touch-action: none; }
-.native-schematic circle { fill: currentColor; cursor: crosshair; }
+.native-schematic circle { fill: currentColor; pointer-events: none; }
+.native-schematic.wiring circle { pointer-events: auto; cursor: crosshair; }
 .native-schematic circle[aria-pressed="true"] { stroke: currentColor; stroke-width: 4px; }
 .native-schematic circle[aria-disabled="true"] { pointer-events: none; }
+.native-annotation { fill: currentColor; font-size: 12px; cursor: pointer; }
 .symbol { display: flex; align-items: center; justify-content: center; width: 100%; height: 100%; overflow: hidden; }
 .symbol[aria-pressed="true"] { outline: 2px solid currentColor; outline-offset: -2px; }
 .symbol svg { width: 13px; flex: none; }

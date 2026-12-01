@@ -29,7 +29,7 @@ test('Resistor 5-band has mandatory #4A90E2 albedo, 5 bands conforming to value,
     }
 
     // Dynamic property update to 4.7k 5% = yellow (4), violet (7), black (0), brown (x10), gold (5%)
-    updatePackageAppearance(resistor, { id: 'R1', type: 'RESISTOR_AXIAL', properties: { resistanceOhms: 4700, tolerancePercent: 5 } }, part)
+    updatePackageAppearance(resistor, { properties: { resistanceOhms: 4700, tolerancePercent: 5 } }, part)
     const expected4k7 = ['e9c83e', '824986', '1c1d20', '704725', 'bea047']
     for (let i = 0; i < 5; i++) {
       const band = resistor.getObjectByName(`package-resistor-band-${i}`) as Mesh
@@ -37,7 +37,7 @@ test('Resistor 5-band has mandatory #4A90E2 albedo, 5 bands conforming to value,
     }
 
     // Fallback for unencodable value
-    updatePackageAppearance(resistor, { id: 'R1', type: 'RESISTOR_AXIAL', properties: { resistanceOhms: 12345.67 } }, part)
+    updatePackageAppearance(resistor, { properties: { resistanceOhms: 12345.67 } }, part)
     const readout = resistor.getObjectByName('package-property-marking') as Mesh
     assert.ok(readout, 'property marking exists for uncodable values')
   } finally { disposeObject(resistor) }

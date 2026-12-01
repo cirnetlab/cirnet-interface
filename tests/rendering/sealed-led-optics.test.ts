@@ -35,7 +35,7 @@ test('sealed LED paint updates share the initial optical mapping and preserve se
       const initial = createLedLensMaterial(color, 5)
       try {
         applyPackageSimulation(group, { status: 'SUPPORTED', ledOn: true })
-        updatePackageAppearance(group, { id: 'LED', type: 'GENERIC_LED', properties }, part)
+        updatePackageAppearance(group, { properties }, part)
         assert.ok(material.color.equals(initial.color), 'paint and initialization must retain the same surface hue')
         assert.ok(material.attenuationColor.equals(initial.attenuationColor), 'paint must not restore the old duplicate dark volume tint')
         assert.equal(material.opacity, .98, 'paint edits retain the native-verified faint leadframe visibility')
@@ -43,7 +43,7 @@ test('sealed LED paint updates share the initial optical mapping and preserve se
         assert.equal(properties.color, color)
         applyPackageSimulation(group, { ledOn: false }); assert.equal(material.emissiveIntensity, 0)
         applyPackageSimulation(group, { status: 'UNKNOWN' }); assert.equal(material.emissiveIntensity, 0); assert.equal(group.userData.simulationStatus, 'UNKNOWN')
-        updatePackageAppearance(group, { id: 'LED', type: 'GENERIC_LED', properties }, part)
+        updatePackageAppearance(group, { properties }, part)
         assert.equal(material.emissiveIntensity, 0, 'a color change cannot invent an ON state')
       } finally { initial.dispose() }
     }
@@ -58,7 +58,7 @@ test('historical unshaped LED optics retain their original surface and absorptio
     const material = (group.getObjectByName('package-body') as Mesh).material as MeshPhysicalMaterial
     assert.equal(material.transmission, .62); assert.equal(material.thickness, .04); assert.equal(material.attenuationDistance, .08); assert.equal(material.opacity, 1)
     assert.equal(material.color.getHexString(), '3a78dc'); assert.equal(material.attenuationColor.getHexString(), '3a78dc')
-    properties.color = '#55bb88'; updatePackageAppearance(group, { id: 'OLD', type: 'GENERIC_LED', properties }, part)
+    properties.color = '#55bb88'; updatePackageAppearance(group, { properties }, part)
     assert.equal(material.color.getHexString(), '55bb88'); assert.equal(material.attenuationColor.getHexString(), '55bb88')
   } finally { disposeObject(group) }
 })

@@ -1,4 +1,4 @@
-import type { CircuitGraph, WireIdentity } from '../../types/circuit'
+import type { WireIdentity } from '../../types/circuit'
 import { wireKey } from '../../wires/presentation/wireVisual'
 
 export interface EditorSelection { moduleIds: string[]; wires: WireIdentity[] }
@@ -9,14 +9,6 @@ export function normalizeEditorSelection(selection: EditorSelection): EditorSele
   return {
     moduleIds: [...new Set(selection.moduleIds.filter(Boolean))],
     wires: selection.wires.filter((wire, index, all) => !!wire.source && !!wire.destination && !all.slice(0, index).some(previous => sameWire(previous, wire))).map(wire => ({ source: wire.source, destination: wire.destination })),
-  }
-}
-
-export function normalizeSelection(graph: CircuitGraph, selection: EditorSelection): EditorSelection {
-  const normalized = normalizeEditorSelection(selection), moduleIds = new Set(normalized.moduleIds)
-  return {
-    moduleIds: graph.modules.filter(module => moduleIds.has(module.id)).map(module => module.id),
-    wires: graph.connections.filter(wire => normalized.wires.some(selected => sameWire(selected, wire))).map(wire => ({ source: wire.source, destination: wire.destination })),
   }
 }
 

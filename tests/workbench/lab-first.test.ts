@@ -1,4 +1,4 @@
-import { test, beforeEach } from 'node:test'
+import { test, beforeEach, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { createPinia, setActivePinia } from 'pinia'
 import { createApiClient, configureApiClient } from '../../src/services/api/client'
@@ -8,7 +8,7 @@ import { parseServerEvent } from '../../src/services/websocket/events'
 import { useExperimentStore } from '../../src/stores/lab/experiment'
 import type { StationDescriptor } from '../../src/types/station'
 import { useStationStore } from '../../src/stores/lab/station'
-import { useCircuitStore } from '../../src/stores/documents/circuit'
+import { useNativeWorkbench } from '../../src/composables/workbench/useNativeWorkbench'
 import { useInstrumentStore } from '../../src/stores/lab/instrument'
 import { useProjectStore } from '../../src/stores/documents/projects'
 import { nextTick } from 'vue'
@@ -18,12 +18,17 @@ import { stationFixture, runningExperiment } from '../helpers/station'
 import {instrumentFetcher} from '../helpers/instruments'
 import { bindLabApplication } from '../helpers/labApplication'
 import { mountExecutionPanel } from '../helpers/executionPanel'
+import { circuitPage, nativeTarget, projection, remoteCircuit, remoteProject } from '../application/nativeProjectFixtures'
 
 function target():StationDescriptor {
   return stationFixture()
 }
 
 beforeEach(() => {setActivePinia(createPinia());bindLabApplication()})
+afterEach(() => configureApiClient({}))
+const request = { station_id: 'v1', circuit_document_id: 'd1', circuit_revision: 7 }
+const createPath = '/api/v3/experiments'
+const physicalPath = '/api/v3/physical-experiments'
 
 function record(state='COMPLETE', revision=10) {
   return { schema_version:'1.0', experiment_id:'e1', circuit_id:'c1', station_id:'v1', assignment_id:null,
@@ -77,17 +82,19 @@ test('experiment store rejects stale HTTP records after a newer lifecycle event'
   assert.equal(store.active?.revision,20)
 })
 
-test('create/run/stop use lifecycle endpoints with immutable design input',async()=>{
+test('physical Create and shared Run/Stop use canonical endpoints and encode the experiment identifier',async()=>{
   const calls:{url:string;method:string;body:unknown}[]=[]
   const api=createExperimentsApi(createApiClient({fetcher:async(url,options)=>{
     calls.push({url:String(url),method:options?.method ?? '',body:options?.body?JSON.parse(String(options.body)):null})
-    return Response.json(record('QUEUED',2),{status:String(url).endsWith('/experiments')?201:200})
-  }})) as unknown as {create(body:unknown):Promise<unknown>;run(id:string):Promise<unknown>;stop(id:string):Promise<unknown>}
-  assert.equal(typeof api.create,'function','creation lifecycle missing')
-  const graph={schema_version:'1.0',circuit_id:'c1',modules:[],connections:[]}; const before=JSON.stringify(graph)
-  await api.create({station_id:'v1',circuit_graph:graph}); await api.run('e/1'); await api.stop('e/1')
-  assert.deepEqual(calls.map(c=>[c.url,c.method]),[['/api/v2/experiments','POST'],['/api/experiments/e%2F1/run','POST'],['/api/experiments/e%2F1/stop','POST']])
-  assert.equal(JSON.stringify(graph),before)
+    return Response.json(record('QUEUED',2),{status:String(url)===physicalPath?201:200})
+  }}))
+  const body = { ...request, assignment_id: 'and-lab' }
+  await api.create(body); await api.run('e/1'); await api.stop('e/1')
+  assert.deepEqual(calls,[
+    {url:physicalPath,method:'POST',body},
+    {url:'/api/experiments/e%2F1/run',method:'POST',body:null},
+    {url:'/api/experiments/e%2F1/stop',method:'POST',body:null},
+  ])
 })
 
 test('run actions refuse unavailable execution capability before any request',async()=>{
@@ -95,7 +102,7 @@ test('run actions refuse unavailable execution capability before any request',as
   configureApiClient({fetcher:async()=>{requests++;return Response.json(record('CREATED',0))}})
   const unavailable=target(); unavailable.capabilities!.virtual_digital=false
   const store=useExperimentStore()
-  assert.equal(await store.run({schema_version:'1.0',circuit_id:'c1',modules:[],connections:[]},unavailable),false)
+  assert.equal(await store.runVirtualDocument(unavailable,request),false)
   assert.equal(requests,0)
 })
 
@@ -114,24 +121,31 @@ test('generator maps CH2 configuration and rejects unknown preview waveforms',as
 })
 
 test('Stop during creation attaches its late identity only to request safe cleanup without dispatching Run',async()=>{
-  let resolve!: (value:Response)=>void
+  const dispatched=deferred<void>(), reply=deferred<Response>()
   const requests:string[]=[]
-  configureApiClient({fetcher:async(url)=>{requests.push(String(url));return String(url).endsWith('/stop')?Response.json(record('COMPLETE',4)):new Promise<Response>(done=>{resolve=done})}})
+  configureApiClient({fetcher:async url=>{
+    requests.push(String(url))
+    if(String(url).endsWith('/stop'))return Response.json(record('COMPLETE',4))
+    dispatched.resolve()
+    return reply.promise
+  }})
   const store=useExperimentStore()
-  const pending=store.run({schema_version:'1.0',circuit_id:'c1',modules:[],connections:[]},target())
+  const pending=store.runVirtualDocument(target(),request)
+  await dispatched.promise
   await store.stop()
-  resolve(Response.json(record('CREATED',0),{status:201}))
+  reply.resolve(Response.json(record('CREATED',0),{status:201}))
   await pending
   assert.equal(store.activeId,'e1'); assert.equal(store.pending,false);assert.equal(store.busy,false)
-  assert.deepEqual(requests,['/api/v2/experiments','/api/experiments/e1/stop'])
+  assert.deepEqual(requests,[createPath,'/api/experiments/e1/stop'])
 })
 
 test('session teardown cancels pending Stop and rejects its late prior-principal response',async()=>{
-  const response=deferred<Response>();let signal:AbortSignal|undefined
-  configureApiClient({fetcher:async(_url,options)=>{signal=options?.signal??undefined;return response.promise}})
+  const response=deferred<Response>(), dispatched=deferred<AbortSignal>()
+  configureApiClient({fetcher:async(_url,options)=>{dispatched.resolve(options!.signal!);return response.promise}})
   const store=useExperimentStore();store.activeId='e1';store.receive(runningExperiment())
-  const pending=store.stop();store.cancelPending();store.$reset()
-  assert.equal(signal?.aborted,true)
+  const pending=store.stop(), signal=await dispatched.promise
+  store.cancelPending();store.$reset()
+  assert.equal(signal.aborted,true)
   response.resolve(Response.json({...runningExperiment('COMPLETE'),revision:2,lease_expires_at:null}))
   await pending
   assert.deepEqual(store.experiments,[]);assert.equal(store.activeId,null)
@@ -143,7 +157,7 @@ test('starting a new experiment detaches the previous capture before late lifecy
   configureApiClient({fetcher:async(url)=>String(url).endsWith('/run')
     ?Response.json({...record('QUEUED',2),experiment_id:'e2',capture:null})
     :created.promise})
-  const pending=store.run({schema_version:'1.0',circuit_id:'c2',modules:[],connections:[]},target())
+  const pending=store.runVirtualDocument(target(),{...request,circuit_document_id:'d2'})
   assert.equal(instrument.captureMetadata,null)
   store.receive(record('COMPLETE',20))
   try {assert.equal(instrument.captureMetadata,null,'late old experiment must not restore its capture during creation')}
@@ -154,72 +168,56 @@ test('starting a new experiment detaches the previous capture before late lifecy
   assert.equal(store.activeId,'e2');assert.equal(instrument.captureMetadata,null)
 })
 
-test('physical Run sends assignment identity without logical validation or circuit rewrite',async()=>{
+test('physical admission submits the assignment identity directly to Remote',async()=>{
   const bodies:unknown[]=[]
   configureApiClient({fetcher:async(url,options)=>{
     if(options?.body) bodies.push(JSON.parse(String(options.body)))
     const state=String(url).endsWith('/run')?'QUEUED':'CREATED'
-    return Response.json({...record(state,state==='CREATED'?0:2),mode:'hardware'},{status:String(url).endsWith('/experiments')?201:200})
+    return Response.json({...record(state,state==='CREATED'?0:2),mode:'hardware',assignment_id:'a1'},{status:String(url)===physicalPath?201:200})
   }})
-  const hardware=target();hardware.mode='hardware';hardware.capabilities={...hardware.capabilities!,mode:'hardware',physical_digital:true,
+  const hardware=stationFixture('v1','hardware');hardware.capabilities={...hardware.capabilities!,virtual_digital:false,physical_digital:true,
     physical_execution_slots:1,topology_scan_supported:true,safety_gate_supported:true,guarded_run_supported:true}
   const store=useExperimentStore();store.assignmentId='a1'
-  assert.equal(await store.run(null,hardware),true)
+  assert.equal(await store.runPhysical(hardware,{station_id:'v1',assignment_id:'a1'}),true)
   assert.deepEqual(bodies,[{station_id:'v1',assignment_id:'a1'}])
   assert.equal(store.state,'QUEUED')
 })
 
-test('Run Ribbon invokes backend lifecycle and preserves editor history',async()=>{
+test('Run Ribbon submits the selected saved revision while native authoring moves forward independently',async()=>{
   const pinia=createPinia();setActivePinia(pinia)
   bindLabApplication(pinia)
-  const circuit=useCircuitStore();circuit.createDraft('Run test')
-  const station=useStationStore();station.setStations([target()]);station.setEventsConnected(true)
-  // Register this store before the standalone SFC bundle loads its own API module.
-  const experiment=useExperimentStore()
-  // A new draft must not inherit the previous draft's observed capture ports.
-  useInstrumentStore().useCapture(parseExperiment(record()).capture)
-  const calls:string[]=[]
-  const bodies:unknown[]=[]
-  configureApiClient({fetcher:async(url,options)=>{calls.push(String(url));if(options?.body) bodies.push(JSON.parse(String(options.body)));return Response.json(record(String(url).endsWith('/run')?'QUEUED':'CREATED',String(url).endsWith('/run')?2:0),{status:String(url).endsWith('/experiments')?201:200})}})
-  const component=await loadSfc('components/workbench/execution/RunRibbonPanel.vue')
-  const mounted=mountExecutionPanel(component,pinia)
-  const button=mounted.find('button','aria-label','Run')
-  assert.ok(button,'Run lifecycle button missing')
-  assert.equal(Boolean(button.props.disabled),false)
-  const before=JSON.stringify(circuit.graph)
-  await (button.props.onClick as ()=>Promise<unknown>)(); await nextTick()
-  assert.equal(experiment.error,null)
-  assert.deepEqual(calls,['/api/v2/experiments','/api/experiments/e1/run'])
-  assert.deepEqual((bodies[0] as {capture_config:{signals:string[]}}).capture_config.signals,[])
-  assert.equal(JSON.stringify(circuit.graph),before)
-  assert.equal(experiment.executionState,'QUEUED')
-  assert.ok(mounted.find('button','aria-label','Stop'),'Queued owned execution must retain Stop in the Ribbon')
-  mounted.app.unmount()
-})
-
-test('Run Ribbon pins the clean saved revision and submits an inline immutable graph after a local edit',async()=>{
-  const pinia=createPinia();setActivePinia(pinia)
-  bindLabApplication(pinia)
-  const projects=useProjectStore(),circuit=useCircuitStore(),experiment=useExperimentStore(),station=useStationStore()
-  await projects.setPrincipal('owner');station.setStations([target()]);station.setEventsConnected(true)
-  const graph={schema_version:'1.0',circuit_id:'original-embedded-id',modules:[],connections:[],metadata:{preserved:true}}
-  const bodies:Record<string,unknown>[]=[],createPaths:string[]=[]
+  const projects=useProjectStore(),native=useNativeWorkbench(),experiment=useExperimentStore(),station=useStationStore()
+  projects.setPrincipal('owner');station.setStations([target()]);station.setEventsConnected(true)
+  const document=remoteCircuit({revision:7}), calls:string[]=[], bodies:Record<string,unknown>[]=[]
+  const next={...nativeTarget,documentRevision:'f'.repeat(64)}
   configureApiClient({fetcher:async(url,options)=>{
-    if(String(url)==='/api/v2/circuits/d1')return Response.json({schema_version:'2.0',document_id:'d1',project_id:'p1',owner_id:'owner',name:'Saved',graph,graph_schema_version:'1.0',revision:7,created_at:1,updated_at:1})
-    if(String(url)==='/api/v2/experiments'){createPaths.push(String(url));bodies.push(JSON.parse(String(options?.body)))}
-    return Response.json(record(String(url).endsWith('/run')?'QUEUED':'CREATED',String(url).endsWith('/run')?2:0),{status:String(url).endsWith('/experiments')?201:200})
+    const path=String(url)
+    if(path==='/api/projects/p1')return Response.json(remoteProject())
+    if(path==='/api/v3/projects/p1/circuits?limit=50')return circuitPage([document])
+    if(path==='/api/v3/circuits/d1')return Response.json(document)
+    calls.push(path)
+    if(path===createPath)bodies.push(JSON.parse(String(options?.body)))
+    else assert.equal(path,'/api/experiments/e1/run')
+    return Response.json(record(path===createPath?'CREATED':'QUEUED',path===createPath?0:2),{status:path===createPath?201:200})
   }})
-  assert.equal(await projects.openDocument('d1',true),true)
+  assert.equal(await projects.selectProject('p1'),true)
+  assert.equal(await projects.openDocument('d1'),true)
+  native.selectReferenceSource(Symbol(),next)
+  const schematic={kind:'schematic' as const,sheets:[],symbols:[],points:[],wires:[]}
+  native.setSchematic('edited-native-drawing',schematic)
   const mounted=mountExecutionPanel(await loadSfc('components/workbench/execution/RunRibbonPanel.vue'),pinia)
   try {
-    await (mounted.find('button','aria-label','Run').props.onClick as ()=>Promise<unknown>)()
-    assert.equal(createPaths[0],'/api/v2/experiments');assert.equal(bodies[0]!.circuit_document_id,'d1');assert.equal(bodies[0]!.circuit_revision,7);assert.equal('circuit_graph'in bodies[0]!,false)
-    experiment.cancelPending();experiment.$reset();circuit.renameCurrent('Edited local');await nextTick()
-    await (mounted.find('button','aria-label','Run').props.onClick as ()=>Promise<unknown>)()
-    assert.deepEqual(createPaths,['/api/v2/experiments','/api/v2/experiments']);assert.deepEqual(bodies[1]!.circuit_graph,graph);assert.equal('circuit_document_id'in bodies[1]!,false)
-    circuit.graph!.metadata!.preserved=false
-    assert.equal((bodies[1]!.circuit_graph as typeof graph).metadata.preserved,true)
-  }finally{mounted.app.unmount();projects.dispose()}
+    const run=mounted.find('button','aria-label','Run')
+    assert.equal(run.props.disabled,false)
+    assert.equal(await (run.props.onClick as ()=>Promise<boolean>)(),true)
+    await nextTick()
+    assert.deepEqual(calls,[createPath,'/api/experiments/e1/run'])
+    assert.deepEqual(bodies,[{...request,capture_config:{signals:[],duration_ns:1_000_000}}])
+    assert.equal(experiment.executionState,'QUEUED')
+    assert.equal(mounted.find('button','aria-label','Stop').props.disabled,false)
+    assert.equal(native.nativeSchematic.value,schematic)
+    assert.deepEqual(native.savedCircuit.value,{documentId:'d1',revision:7,graph:projection()})
+  }finally{mounted.app.unmount();projects.dispose();experiment.cancelPending()}
 })
 
 test('independent safety topology function states and real trace render in existing windows',async()=>{
@@ -232,7 +230,7 @@ test('independent safety topology function states and real trace render in exist
   }})
   const status=mountSfc(await loadSfc('components/workbench/execution/SimulationStatusBar.vue'),pinia)
   const inspector=mountSfc(await loadSfc('components/editor/InspectorWindow.vue'),pinia)
-  const monitor=mountSfc(await loadSfc('components/instruments/SignalMonitorWindow.vue'),pinia)
+  const monitor=mountExecutionPanel(await loadSfc('components/instruments/SignalMonitorWindow.vue'),pinia)
   await useInstrumentStore().ensureCaptureLoaded(); await nextTick()
   for(const [kind,value] of [['safety','SAFE'],['topology','MISMATCH'],['function','FAIL']]) {
     const section=inspector.find('section','aria-label',kind+' verification')

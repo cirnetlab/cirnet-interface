@@ -3,7 +3,7 @@ import type { Experiment, ExperimentInput } from '../../types/experiment'
 import type { GeneratorConfiguration } from '../../types/lab'
 import { parseLab } from '../../contracts/validation'
 import { apiClient, type ApiClient } from './client'
-import { callOperation } from './operations'
+import { callAvailableOperation, callOperation } from './operations'
 
 export function parseExperiment(value:unknown):Experiment { return parseLab('ExperimentRecord',value) }
 export function createExperimentsApi(client:ApiClient) {
@@ -12,8 +12,8 @@ export function createExperimentsApi(client:ApiClient) {
     list(signal?:AbortSignal):Promise<Experiment[]> {
       return callOperation(client,'listExperiments',{signal})
     },
-    create(body:ExperimentInput,signal?:AbortSignal,operationKey?:string):Promise<Experiment> {
-      return callOperation(client,'createExperimentV2',{body,signal,headers:identity(operationKey)})
+    async create(body:ExperimentInput,signal?:AbortSignal,operationKey?:string):Promise<Experiment> {
+      return parseExperiment(await callAvailableOperation(client,'createPhysicalExperiment',{body,signal,headers:identity(operationKey)}))
     },
     get(id:string,signal?:AbortSignal):Promise<Experiment> { return callOperation(client,'getExperiment',{path:{experiment_id:id},signal}) },
     run(id:string,signal?:AbortSignal,operationKey?:string):Promise<Experiment> { return callOperation(client,'runExperiment',{path:{experiment_id:id},signal,headers:identity(operationKey)}) },

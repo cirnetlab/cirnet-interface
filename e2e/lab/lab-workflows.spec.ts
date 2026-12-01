@@ -10,12 +10,11 @@ const experimentCreatePath='/api/v3/experiments'
 const nativeProjection=process.env.CIRNET_E2E_NATIVE_PROJECTION_FILE
 const assignmentPanel=(page:Page)=>page.getByRole('region',{name:'Assignments',exact:true})
 const historyPanel=(page:Page)=>page.getByRole('region',{name:'Experiment history and queue',exact:true})
-const graph=(name='AND working circuit')=>({schema_version:'1.0',circuit_id:'w6-and-circuit',modules:[{id:'X',type:'DIGITAL_SWITCH',properties:{state:false}},{id:'Y',type:'DIGITAL_SWITCH',properties:{state:true}},{id:'G',type:'74HC08'},{id:'L',type:'LED'},{id:'BB',type:'BREADBOARD'}],connections:[{source:'X.OUT',destination:'G.A1'},{source:'Y.OUT',destination:'G.B1'},{source:'G.Y1',destination:'L.IN'}],metadata:{name,opaque_extension:{retain:['exact',7]}}})
+const nativeWorkbench=(page:Page)=>page.getByRole('region',{name:'Native project',exact:true})
 async function admin(browser:Browser){const context=await browser.newContext({baseURL:origin}),session=parseStructural('SessionView',await(await context.request.get('/api/auth/session')).json());const response=await context.request.post('/api/auth/login',{headers:{Origin:origin,'X-CIRNET-CSRF':session.csrf_token},data:{username:'e2e_admin',password:process.env.CIRNET_E2E_ADMIN_PASSWORD!}});expect(response.status()).toBe(200);return {context,session:parseStructural('SessionView',await response.json())}}
 async function createUser(context:BrowserContext,csrf:string,role:'INSTRUCTOR'|'STUDENT'){const username=`w6_${role.toLowerCase()}_${randomUUID().slice(0,8)}`,password=`secret-${randomUUID()}`;expect((await context.request.post('/api/admin/users',{headers:{Origin:origin,'X-CIRNET-CSRF':csrf},data:{username,password,display_name:username,role}})).status()).toBe(201);return {username,password}}
 async function login(page:Page,user:{username:string;password:string}){await page.goto('/');await page.getByRole('button',{name:'Open account',exact:true}).click();await page.getByLabel('Username',{exact:true}).fill(user.username);await page.getByLabel('Password',{exact:true}).fill(user.password);await page.getByRole('button',{name:'Sign in',exact:true}).click();await expect(page.getByRole('button',{name:'Sign out',exact:true})).toBeVisible();await page.getByRole('button',{name:'Close account',exact:true}).click();await expectEventConnection(page)}
 async function openAssignments(page:Page){await fileCommand(page, 'Assignment');await expect(assignmentPanel(page)).toBeVisible()}
-async function importGraph(page:Page,value=graph()){await page.getByLabel('Open circuit file',{exact:true}).setInputFiles({name:'and.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(value))});await expect(page.locator('.project-title')).toContainText(String(value.metadata.name))}
 async function title(page:Page,value:string){
  const input=assignmentPanel(page).getByLabel('Assignment title',{exact:true})
  await input.fill(value);await input.press('Tab');await expect(input).toHaveValue(value)
@@ -29,11 +28,12 @@ const virtualDialog = (page: Page) => page.getByRole('dialog', { name: 'Virtual 
 const runSavedCircuit = (page: Page) => virtualDialog(page).getByRole('button', { name: 'Run saved circuit', exact: true })
 
 async function saveNativeCircuit(page: Page, projection: string) {
-  await fileCommand(page, 'Open Project')
+  await page.getByRole('button', { name: 'Remote projects', exact: true }).click()
   const projects = page.getByRole('region', { name: 'Project Manager', exact: true })
   await projects.getByLabel('New project name', { exact: true }).fill('Canonical AND ' + randomUUID())
   await projects.getByRole('button', { name: 'Create project', exact: true }).click()
   await expect(projects.getByRole('button', { name: 'Update project', exact: true })).toBeEnabled()
+  await page.getByRole('button', { name: 'Close Project Manager', exact: true }).click()
   await (await selectRun(page)).getByRole('button', { name: 'Virtual Digital', exact: true }).click()
   const dialog = virtualDialog(page)
   await dialog.getByLabel('Projection file').setInputFiles(projection)
@@ -56,30 +56,42 @@ function expectSavedRevision(body: unknown, circuit: { id: string; revision: num
 
 test('instructor drafts publish stable student views and CAS conflicts preserve local answers for a fork',async({browser})=>{
  test.setTimeout(120_000)
+ test.skip(!nativeProjection, 'Requires the selected native CircuitGraph 1.3 fixture')
  const setup=await admin(browser),teacher=await createUser(setup.context,setup.session.csrf_token,'INSTRUCTOR'),student=await createUser(setup.context,setup.session.csrf_token,'STUDENT')
  const teacherContext=await browser.newContext({baseURL:origin}),studentContext=await browser.newContext({baseURL:origin}),page=await teacherContext.newPage(),learner=await studentContext.newPage()
  try{
-  await login(page,teacher);await importGraph(page);const canvas=page.getByLabel('Three-dimensional circuit workspace',{exact:true});await canvas.evaluate(element=>element.setAttribute('data-w6-canvas','preserved'))
+  await login(page,teacher)
+  const workbench=nativeWorkbench(page)
+  await workbench.evaluate(element=>element.setAttribute('data-workbench-session','teacher'))
+  const reference=JSON.parse(await readFile(nativeProjection!, 'utf8'))
   await openAssignments(page);await assignmentPanel(page).getByRole('button',{name:'New assignment draft',exact:true}).click();await title(page,'Published AND lesson')
   const id=await assignmentPanel(page).getByLabel('Assignment ID',{exact:true}).inputValue()
-  await endpoint(page,'x','INPUT_SOURCE','X.OUT');await endpoint(page,'y','OUTPUT_SENSE','L.IN')
+  await endpoint(page,'x','INPUT_SOURCE','SW2.q');await endpoint(page,'y','OUTPUT_SENSE','L.sense')
   await assignmentPanel(page).getByLabel('Expected signal name',{exact:true}).fill('y');await assignmentPanel(page).getByLabel('Expected signal time',{exact:true}).fill('10');await assignmentPanel(page).getByRole('button',{name:'Add expected signal',exact:true}).click()
-  await assignmentPanel(page).getByRole('button',{name:'Use current circuit as reference',exact:true}).click();await save(page,1)
+  await assignmentPanel(page).getByText('Advanced public assignment definition',{exact:true}).click()
+  const editor=assignmentPanel(page).getByLabel('Assignment definition JSON',{exact:true})
+  const definition=JSON.parse(await editor.inputValue())
+  await editor.fill(JSON.stringify({...definition,reference_design_graph:reference}))
+  await assignmentPanel(page).getByRole('button',{name:'Apply assignment JSON',exact:true}).click();await save(page,1)
   await assignmentPanel(page).getByRole('button',{name:'Publish saved assignment',exact:true}).click();await expect(assignmentPanel(page).getByLabel('Assignment save status',{exact:true})).toContainText('published revision 2')
-  const privateDocument=parseStructural('AssignmentAuthoringDocumentV2',await(await teacherContext.request.get(`/api/v2/assignment-documents/${id}`)).json());expect(privateDocument.definition.reference_design_graph).toEqual(graph());expect(privateDocument.definition.expected_behavior?.expected_signals).toEqual([{signal:'y',time_ns:10,value:0}])
-  await login(learner,student);await importGraph(learner,graph('Student circuit stays open'));await openAssignments(learner)
+  const assignmentPath=`/api/v3/assignment-documents/${id}`,studentPath=`/api/v3/assignments/${id}`
+  const privateDocument=parseStructural('AssignmentAuthoringDocumentV3',await(await teacherContext.request.get(assignmentPath)).json());expect(privateDocument.definition.reference_design_graph).toEqual(reference);expect(privateDocument.definition.expected_behavior?.expected_signals).toEqual([{signal:'y',time_ns:10,value:0}])
+  await login(learner,student)
+  const learnerWorkbench=nativeWorkbench(learner)
+  await learnerWorkbench.evaluate(element=>element.setAttribute('data-workbench-session','learner'))
+  await openAssignments(learner)
   await assignmentPanel(learner).getByRole('button',{name:'Use assignment Published AND lesson',exact:true}).click();await expect(assignmentPanel(learner).getByRole('region',{name:'Instructor assignment authoring',exact:true})).toHaveCount(0)
-  const publicView=parseStructural('AssignmentViewV2',await(await studentContext.request.get(`/api/v2/assignments/${id}`)).json());expect(publicView.document_kind).toBe('student');expect(publicView).not.toHaveProperty('expected_behavior');expect(publicView).not.toHaveProperty('reference_design_graph');expect(publicView.lab_endpoints[0]).not.toHaveProperty('design_port')
-  expect([403,404]).toContain((await studentContext.request.get(`/api/v2/assignment-documents/${id}`)).status());await expect(learner.locator('.project-title')).toContainText('Student circuit stays open')
+  const publicView=parseStructural('AssignmentViewV3',await(await studentContext.request.get(studentPath)).json());expect(publicView.document_kind).toBe('student');expect(publicView).not.toHaveProperty('expected_behavior');expect(publicView).not.toHaveProperty('reference_design_graph');expect(publicView.lab_endpoints[0]).not.toHaveProperty('design_port')
+  expect([403,404]).toContain((await studentContext.request.get(assignmentPath)).status());await expect(learnerWorkbench).toHaveAttribute('data-workbench-session','learner')
   await title(page,'Unpublished teacher changes');await save(page,3);await expect(assignmentPanel(page).getByLabel('Assignment save status',{exact:true})).toContainText('published revision 2')
-  await assignmentPanel(learner).getByRole('button',{name:'Refresh published assignments',exact:true}).click();await expect(assignmentPanel(learner).getByRole('button',{name:'Use assignment Published AND lesson',exact:true})).toBeVisible();expect((await(await studentContext.request.get(`/api/v2/assignments/${id}`)).json()).title).toBe('Published AND lesson')
+  await assignmentPanel(learner).getByRole('button',{name:'Refresh published assignments',exact:true}).click();await expect(assignmentPanel(learner).getByRole('button',{name:'Use assignment Published AND lesson',exact:true})).toBeVisible();expect((await(await studentContext.request.get(studentPath)).json()).title).toBe('Published AND lesson')
   await assignmentPanel(page).getByRole('button',{name:'Publish saved assignment',exact:true}).click();await expect(assignmentPanel(page).getByLabel('Assignment save status',{exact:true})).toContainText('published revision 4')
   const other=await teacherContext.newPage();await other.goto(`/assignment-documents/${id}`);await expect(assignmentPanel(other).getByLabel('Assignment save status',{exact:true})).toContainText('revision 4')
   await title(page,'First author update');await save(page,5);await title(other,'Keep conflicting local answers');await assignmentPanel(other).getByRole('button',{name:'Save assignment draft',exact:true}).click();await expect(assignmentPanel(other).getByLabel('Assignment save status',{exact:true})).toContainText('conflict');await expect(assignmentPanel(other).getByLabel('Assignment title',{exact:true})).toHaveValue('Keep conflicting local answers')
   await assignmentPanel(other).getByRole('button',{name:'Keep conflicting assignment changes',exact:true}).click();await assignmentPanel(other).getByRole('button',{name:'Reload assignment draft',exact:true}).click();await assignmentPanel(other).getByRole('button',{name:'Keep assignment changes',exact:true}).click();await expect(assignmentPanel(other).getByLabel('Assignment title',{exact:true})).toHaveValue('Keep conflicting local answers')
   await assignmentPanel(other).getByRole('button',{name:'Fork assignment draft',exact:true}).click();const forkId=await assignmentPanel(other).getByLabel('Assignment ID',{exact:true}).inputValue();expect(forkId).not.toBe(id);await save(other,1)
-  expect((await(await teacherContext.request.get(`/api/v2/assignment-documents/${id}`)).json()).revision).toBe(5);expect((await(await teacherContext.request.get(`/api/v2/assignment-documents/${forkId}`)).json()).definition.expected_behavior).toEqual(privateDocument.definition.expected_behavior)
-  await expect(canvas).toHaveAttribute('data-w6-canvas','preserved');await expect(page.locator('.project-title')).toContainText('AND working circuit')
+  expect((await(await teacherContext.request.get(assignmentPath)).json()).revision).toBe(5);expect((await(await teacherContext.request.get(`/api/v3/assignment-documents/${forkId}`)).json()).definition.expected_behavior).toEqual(privateDocument.definition.expected_behavior)
+  await expect(workbench).toHaveAttribute('data-workbench-session','teacher')
  }finally{await teacherContext.close();await studentContext.close();await setup.context.close()}
 })
 
@@ -138,11 +150,11 @@ test('a student submits typed pre-run vectors to the real virtual AND circuit an
   expect(publicView).not.toHaveProperty('reference_design_graph')
   expect([403,404]).toContain((await context.request.get(assignmentPath)).status())
 
-  const canvas=page.getByLabel('Three-dimensional circuit workspace',{exact:true})
-  await canvas.evaluate(element=>element.setAttribute('data-w6-canvas','history-preserved'))
+  const workbench=nativeWorkbench(page)
+  await workbench.evaluate(element=>element.setAttribute('data-workbench-session','history-preserved'))
   const circuit = await saveNativeCircuit(page,nativeProjection!)
   const dialog = virtualDialog(page)
-  await dialog.getByLabel('Assignment', {exact:true}).selectOption(id)
+  await dialog.getByRole('combobox', {name:'Assignment',exact:true}).selectOption(id)
   await dialog.getByLabel('Duration (ns)', {exact:true}).fill('100')
   await dialog.getByLabel('Signal names (comma-separated)', {exact:true}).fill('L.sense')
   const maximum = dialog.getByLabel('Maximum digital events', {exact:true})
@@ -203,7 +215,7 @@ test('a student submits typed pre-run vectors to the real virtual AND circuit an
   ])
   await history(page);await historyPanel(page).getByRole('button',{name:'Refresh execution history',exact:true}).click();await historyPanel(page).getByRole('button',{name:`Read experiment ${record.experiment_id}`,exact:true}).click();await expect(page).toHaveURL(new RegExp(`/experiments/${record.experiment_id}$`));await expect(historyPanel(page).getByLabel('Evidence access',{exact:true})).toContainText('Read-only history')
   await historyPanel(page).getByRole('button',{name:'Open selected capture',exact:true}).click();await expect(page.getByRole('img',{name:'Observed digital event traces',exact:true})).toBeVisible();await expect(page.locator('path.observed-trace[data-signal="L.sense"]')).toHaveAttribute('d',/V/)
-  await expect(canvas).toHaveAttribute('data-w6-canvas','history-preserved')
+  await expect(workbench).toHaveAttribute('data-workbench-session','history-preserved')
   page.on('request',request=>{if(request.method()==='POST'&&new URL(request.url()).pathname===experimentCreatePath)creates++;if(request.method()==='POST'&&/\/run$/.test(new URL(request.url()).pathname))runs++})
   const beforeReconnect=serverHellos
   expect(beforeReconnect).toBeGreaterThan(0)

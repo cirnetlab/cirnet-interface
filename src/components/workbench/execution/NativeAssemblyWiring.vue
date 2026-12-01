@@ -14,7 +14,14 @@ watch([schematic, () => props.graph], () => { start.value = end.value = link.val
 const links = computed(() => {
   const graph = props.graph
   if (graph?.provenance.kind !== 'native' || graph.provenance.schematic_id !== schematic.value) return []
-  return graph.physical?.links ?? []
+  return [
+    ...(graph.physical?.links ?? []),
+    ...(graph.physical?.jumpers ?? []).map(wire => ({
+      id: wire.id,
+      start: { kind: 'contact' as const, ...wire.start },
+      end: { kind: 'contact' as const, ...wire.end },
+    })),
+  ]
 })
 const endpoints = computed(() => {
   const graph = props.graph
@@ -22,9 +29,9 @@ const endpoints = computed(() => {
   const parts = new Map(graph.instances.map(instance => [instance.id, instance]))
   const options: { endpoint: NativePhysicalEndpoint; label: string }[] = []
   for (const placement of graph.physical.instances) {
-    const part = parts.get(placement.schematic_instance ?? '')
-    for (const port of part?.ports ?? []) {
-      options.push({ endpoint: { kind: 'port', instance: placement.id, port: port.id }, label: placement.id + ' · ' + port.id })
+    const component = parts.get(placement.schematic_instance ?? '')
+    for (const { id: port } of component?.ports ?? []) {
+      options.push({ endpoint: { kind: 'port', instance: placement.id, port }, label: placement.id + ' · ' + port })
     }
   }
   for (const board of graph.physical.boards) {
@@ -36,8 +43,7 @@ const endpoints = computed(() => {
 })
 const selectedStart = computed(() => endpoints.value[Number(start.value)]?.endpoint)
 const selectedEnd = computed(() => endpoints.value[Number(end.value)]?.endpoint)
-const canAdd = computed(() => !!start.value && !!end.value && start.value !== end.value &&
-  (selectedStart.value?.kind === 'port' || selectedEnd.value?.kind === 'port'))
+const canAdd = computed(() => !!start.value && !!end.value && start.value !== end.value)
 function add() {
   if (canAdd.value && selectedStart.value && selectedEnd.value && !props.disabled) {
     emit('add', schematic.value, selectedStart.value, selectedEnd.value)

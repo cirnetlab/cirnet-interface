@@ -1,4 +1,4 @@
-import type { CircuitModule, ElectricalEndpoint } from '../../types/circuit'
+import type { ComponentPose, ElectricalEndpoint } from '../../types/circuit'
 import { getDefinition, type LogicalPort } from '../../data/editorCatalog'
 import { getBreadboardContact } from './BreadboardTopology'
 import { getPartForModule } from '../../data/partCatalog'
@@ -6,7 +6,7 @@ import { getPartForModule } from '../../data/partCatalog'
 export interface ResolvedEndpoint {
   endpoint: ElectricalEndpoint
   serialized: string
-  module: CircuitModule
+  module: ComponentPose
   nodeKey: string
   direction: LogicalPort['direction'] | null
   width: number
@@ -22,7 +22,7 @@ export function parseEndpoint(value: string): ElectricalEndpoint | null {
 export function formatEndpoint(endpoint: ElectricalEndpoint): string {
   return `${endpoint.moduleId}.${endpoint.kind === 'contact' ? 'contact:' + endpoint.contactId : endpoint.portId}`
 }
-export function resolveEndpoint(modules: CircuitModule[], value: string): ResolvedEndpoint | null {
+export function resolveEndpoint(modules: ComponentPose[], value: string): ResolvedEndpoint | null {
   const endpoint = parseEndpoint(value), module = endpoint && modules.find(m => m.id === endpoint.moduleId)
   if (!endpoint || !module) return null
   if (endpoint.kind === 'contact') {

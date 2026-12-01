@@ -1,5 +1,5 @@
 import catalog from '@cirnet/contracts/data/editorCatalog.json' with { type: 'json' }
-import type { CircuitModule } from '../types/circuit'
+import type { ComponentPose } from '../types/circuit'
 import { validParameterValue } from './componentParameters'
 import type { ComponentParameter } from './componentParameters'
 export type { ComponentParameter } from './componentParameters'
@@ -13,7 +13,7 @@ export interface ComponentDefinition {
 }
 export const componentCatalog = catalog.components as ComponentDefinition[]
 export const getDefinition = (type: string) => componentCatalog.find((definition) => definition.type === type)
-export function getPort(modules: CircuitModule[], endpoint: string) {
+export function getPort(modules: ComponentPose[], endpoint: string) {
   const [id, name] = endpoint.split('.')
   const module = modules.find((module) => module.id === id)
   return module ? getDefinition(module.type)?.ports.find((port) => port.id === name) : undefined

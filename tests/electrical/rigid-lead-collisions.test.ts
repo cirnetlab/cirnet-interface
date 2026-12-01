@@ -1,39 +1,48 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { getPartForType, historicalPartCatalog, MM_TO_WORLD, physicalDescriptorForPart, type PinnedPartDescriptor } from '../../src/data/partCatalog'
-import { solveMounting, validateMountBindings } from '../../src/electrical/mounting/mounting'
-import { solveFlexibleMount } from '../../src/electrical/mounting/flexibleGeometry'
+import { solveMounting } from '../../src/electrical/mounting/mounting'
+import { bodiesOverlap, moduleBodyEnvelope, moduleLeadsHitBody, moduleLeadsIntersect, moduleRigidLeadSegments, solveFlexibleMount } from '../../src/electrical/mounting/flexibleGeometry'
 import { fixedPackageLeadPath, packageFeedthroughPoints, rigidPackageLeadSegments, rigidPackageLeadStations } from '../../src/electrical/mounting/rigidPackageLeads'
-import type { CircuitGraph, CircuitModule } from '../../src/types/circuit'
+import type { ComponentPose } from '../../src/types/circuit'
 import rigidParity from '@cirnet/contracts/fixtures/rigid-leads-parity.json' with { type: 'json' }
 
 type SegmentFixture = { start: number[]; end: number[]; radiusMm: number }
 const parity = rigidParity as unknown as {
   geometry: { type: string; descriptor: PinnedPartDescriptor; pins: { pinId: string; stations: { position: number[]; tangent: number[]; widthMm: number; thicknessMm: number }[]; segments: SegmentFixture[] }[] }[]
   fixedGeometry: { type: string; descriptor: PinnedPartDescriptor; pins: { pinId: string; pointsMm: number[][]; samplesMm: number[][]; lengthMm: number; bendRadiiMm: number[]; sampleErrorMm: number; segments: SegmentFixture[] }[] }[]
-  cases: { id: string; valid: boolean; graph: CircuitGraph }[]
+  cases: { id: string; valid: boolean; graph: { modules: ComponentPose[] } }[]
 }
 
-const board: CircuitModule = { id: 'BB', type: 'BREADBOARD', position: { x: 0, y: 0, z: 0 } }
-function mounted(type: string): CircuitModule {
+const board: ComponentPose = { id: 'BB', type: 'BREADBOARD', position: { x: 0, y: 0, z: 0 } }
+function mounted(type: string): ComponentPose {
   const candidate = solveMounting(type, { x: 0, y: 0, z: 0 }, 0, [board], 'RIGID')
   assert.ok(candidate?.valid, candidate?.reason)
   return { id: 'RIGID', type, mount: candidate.mount }
 }
-const graph = (modules: CircuitModule[]): CircuitGraph => ({ schema_version: '1.2', circuit_id: 'rigid-lead-collision', modules, connections: [] })
+function bodyOf(component: ComponentPose, scene: ComponentPose[]) {
+  const body = moduleBodyEnvelope(component, scene)
+  assert.ok(body, component.id)
+  return body
+}
 
 test('physical validation rejects the reproduced free resistor body intersecting a shaped DIP shoulder', () => {
-  const dip = mounted('SN74HC08N'), resistor: CircuitModule = { id: 'R', type: 'GENERIC_RESISTOR', physicalDescriptor: physicalDescriptorForPart(getPartForType('GENERIC_RESISTOR')!), position: { x: -.39, y: .3490748031496063, z: .2200787401574803 } }
-  assert.throws(() => validateMountBindings(graph([board, dip, resistor])), /lead/i)
+  const dip = mounted('SN74HC08N'), resistor: ComponentPose = { id: 'R', type: 'GENERIC_RESISTOR', physicalDescriptor: physicalDescriptorForPart(getPartForType('GENERIC_RESISTOR')!), position: { x: -.39, y: .3490748031496063, z: .2200787401574803 } }
+  const scene = [board, dip, resistor], resistorBody = bodyOf(resistor, scene)
+  assert.equal(bodiesOverlap(bodyOf(dip, scene), resistorBody), false)
+  assert.equal(moduleLeadsHitBody(dip, scene, resistorBody), true)
   const historical = historicalPartCatalog.filter(part => part.editorType === dip.type).sort((a, b) => a.revision - b.revision)[0]!
   const old = solveMounting(dip.type, { x: 0, y: 0, z: 0 }, 0, [board], 'RIGID', physicalDescriptorForPart(historical))!
-  assert.doesNotThrow(() => validateMountBindings(graph([board, { ...dip, mount: old.mount }, resistor])), 'unshaped historical rigid packages retain their accepted geometry rules')
+  assert.equal(old.valid, true, old.reason)
+  const unshaped = { ...dip, mount: old.mount }
+  assert.equal(moduleLeadsHitBody(unshaped, [board, unshaped, resistor], resistorBody), false,
+    'unshaped historical rigid packages retain their accepted geometry rules')
 })
 
 test('flexible placement considers the actual rigid DIP shoulder as a body obstacle', () => {
   const baseline = solveFlexibleMount('GENERIC_RESISTOR', board.id, 'terminal:C:10', 'terminal:C:13', [board])
   assert.ok(baseline.valid, baseline.reason)
-  const center = baseline.geometry!.position, dip: CircuitModule = {
+  const center = baseline.geometry!.position, dip: ComponentPose = {
     id: 'DIP', type: 'SN74HC08N', physicalDescriptor: physicalDescriptorForPart(getPartForType('SN74HC08N')!),
     position: { x: center.x + .39, y: center.y - .1219645669291339, z: center.z - .2200787401574803 },
   }
@@ -45,11 +54,13 @@ test('flexible placement considers the actual rigid DIP shoulder as a body obsta
 test('physical validation rejects rectangular TO-92 tail overlaps while their molded bodies stay separate', () => {
   const first = mounted('GENERIC_BJT'); assert.equal(first.mount?.kind, 'breadboard')
   if (first.mount?.kind !== 'breadboard') throw Error('Expected a rigid canonical mount.')
-  const second: CircuitModule = {
+  const second: ComponentPose = {
     id: 'OTHER', type: 'GENERIC_BJT', physicalDescriptor: physicalDescriptorForPart(getPartForType('GENERIC_BJT')!),
     position: { x: first.mount.pose.position.x + 4.8 * MM_TO_WORLD, y: first.mount.pose.position.y, z: first.mount.pose.position.z },
   }
-  assert.throws(() => validateMountBindings(graph([board, first, second])), /lead/i)
+  const scene = [board, first, second]
+  assert.equal(bodiesOverlap(bodyOf(first, scene), bodyOf(second, scene)), false)
+  assert.equal(moduleLeadsIntersect(first, second, scene), true)
 })
 
 test('direct feedthrough builders reject nonfinite coordinates, normals, embed and malformed lead sections', () => {
@@ -72,9 +83,17 @@ test('direct feedthrough builders reject nonfinite coordinates, normals, embed a
 })
 
 test('new free fixed round and square package leads are obstacles outside their distinct bodies', () => {
-  const free = (id: string, type: string, x: number): CircuitModule => ({ id, type, physicalDescriptor: physicalDescriptorForPart(getPartForType(type)!), position: { x: x * MM_TO_WORLD, y: 0, z: 0 } })
-  assert.throws(() => validateMountBindings(graph([board, free('R1', 'GENERIC_RESISTOR', 0), free('R2', 'GENERIC_RESISTOR', 7.62)])), /lead/i, 'axial lead tips coincide while compact resistor bodies stay over 4 mm apart')
-  assert.throws(() => validateMountBindings(graph([board, free('LED', 'GENERIC_LED', 0), free('R', 'GENERIC_RESISTOR', 5.08)])), /lead/i, 'round and square contact tails coincide beyond both separate bodies')
+  const free = (id: string, type: string, x: number): ComponentPose => ({ id, type, physicalDescriptor: physicalDescriptorForPart(getPartForType(type)!), position: { x: x * MM_TO_WORLD, y: 0, z: 0 } })
+  const led = free('LED', 'GENERIC_LED', 0), resistor = free('R', 'GENERIC_RESISTOR', 5.08)
+  assert.equal(moduleLeadsIntersect(led, resistor, [led, resistor]), true)
+  for (const [first, second] of [
+    [free('R1', 'GENERIC_RESISTOR', 0), free('R2', 'GENERIC_RESISTOR', 7.62)],
+    [led, free('R', 'GENERIC_RESISTOR', 5.5)],
+  ]) {
+    const scene = [first, second]
+    assert.equal(bodiesOverlap(bodyOf(first, scene), bodyOf(second, scene)), false, `${first.id}/${second.id}`)
+    assert.equal(moduleLeadsIntersect(first, second, scene), true, `${first.id}/${second.id}`)
+  }
 })
 
 test('Python and TypeScript share exact external molded stations, variable sections and conservative segment envelopes', () => {
@@ -120,7 +139,20 @@ test('all fixed two-pin families share Python line/arc samples, sampling error a
 
 test('Python and TypeScript agree on shaped rigid body, mixed lead and legacy acceptance scenes', () => {
   for (const entry of parity.cases) {
-    if (entry.valid) assert.doesNotThrow(() => validateMountBindings(entry.graph), entry.id)
-    else assert.throws(() => validateMountBindings(entry.graph), /lead|overlap|intersect/i, entry.id)
+    const scene = entry.graph.modules
+    const parts = scene.filter(component => getPartForType(component.type, component.mount ?? component.physicalDescriptor))
+    assert.ok(parts.length, entry.id)
+    const [first, second] = parts
+    if (!second) {
+      assert.ok(first.mount, entry.id)
+      assert.ok(moduleRigidLeadSegments(first, scene).length > 0, entry.id)
+      assert.equal(entry.valid, true, entry.id)
+      continue
+    }
+    const firstBody = bodyOf(first, scene), secondBody = bodyOf(second, scene)
+    const intersects = bodiesOverlap(firstBody, secondBody) ||
+      moduleLeadsHitBody(first, scene, secondBody) || moduleLeadsHitBody(second, scene, firstBody) ||
+      moduleLeadsIntersect(first, second, scene)
+    assert.equal(intersects, !entry.valid, entry.id)
   }
 })

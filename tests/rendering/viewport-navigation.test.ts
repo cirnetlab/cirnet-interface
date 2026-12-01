@@ -4,12 +4,16 @@ import { BoxGeometry, Mesh, MeshBasicMaterial, PerspectiveCamera, Raycaster, Vec
 import { createSceneManager } from '../../src/three/scene/SceneManager'
 import { createFramingBounds } from '../../src/three/camera/CameraFraming'
 import { createViewportNavigation } from '../../src/three/camera/ViewportNavigation'
-import type { CircuitGraph } from '../../src/types/circuit'
+import type { RenderFixture } from '../helpers/renderFixture'
 
-const fixture = (): CircuitGraph => ({ schema_version: '1.0', circuit_id: 'controller-regression', modules: [
+function showFixture(manager: ReturnType<typeof createSceneManager>, graph: ReturnType<typeof fixture>) {
+  manager.syncScene(graph.components, graph.wires)
+}
+
+const fixture = (): RenderFixture => ({ components: [
   { id: 'L', type: 'OSCILLOSCOPE', position: { x: 600, y: 0, z: -400 } },
   { id: 'R', type: 'FUNCTION_GENERATOR', rotation: 35, position: { x: 800, y: 2, z: -370 } },
-], connections: [] })
+], wires: [] })
 function setup(controls = true) {
   const canvas = Object.assign(new EventTarget(), { style: { touchAction: '' }, clientWidth: 1680, clientHeight: 620, getRootNode: () => new EventTarget(), setPointerCapture() {}, releasePointerCapture() {} })
   const reports: number[] = []
@@ -34,7 +38,7 @@ test('viewport navigation never returns a negative workplane target when fitting
   for (const controls of [false, true]) {
     const { manager } = setup(controls)
     try {
-      manager.syncGraph({ schema_version: '1.0', circuit_id: 'negative-Y', modules: [{ id: 'A', type: 'CLOCK', position: { x: 0, y: -5, z: 0 } }], connections: [] })
+      manager.syncScene([{ id: 'A', type: 'CLOCK', position: { x: 0, y: -5, z: 0 } }], [])
       assert.equal(manager.fitCircuit(), true)
       assert.ok(manager.target().y >= 0 && manager.camera.position.y >= 0, JSON.stringify({ target: manager.target().toArray(), position: manager.camera.position.toArray(), controls }))
       assertCommittedVisible(manager)
@@ -45,7 +49,7 @@ test('viewport navigation never returns a negative workplane target when fitting
 test('viewport navigation Fit and Area preserve rolled TOP axes while ordinary zoom keeps the inspection target', () => {
   const { manager } = setup()
   try {
-    manager.syncGraph(fixture()); manager.setViewOrientation('TOP', false); manager.camera.rotateZ(.63)
+    showFixture(manager, fixture()); manager.setViewOrientation('TOP', false); manager.camera.rotateZ(.63)
     const heading = manager.camera.quaternion.clone()
     manager.fitCircuit(); const calibration = manager.navigationSnapshot().referenceDistance
     assert.ok(manager.camera.quaternion.equals(heading), JSON.stringify({ before: heading.toArray(), after: manager.camera.quaternion.toArray() }))
@@ -66,9 +70,9 @@ test('viewport navigation Fit and Area preserve rolled TOP axes while ordinary z
 test('viewport navigation recalibration updates full precision readback without moving a manual pose', () => {
   const { manager } = setup()
   try {
-    const graph = fixture(); manager.syncGraph(graph); manager.fitCircuit(); manager.setZoom(350); manager.pan(2, 3)
+    const graph = fixture(); manager.syncScene(graph.components, graph.wires); manager.fitCircuit(); manager.setZoom(350); manager.pan(2, 3)
     const position = manager.camera.position.clone(), target = manager.target(), heading = manager.camera.quaternion.clone(), oldRevision = manager.navigationSnapshot().boundsRevision
-    graph.modules.push({ id: 'OUTLIER', type: 'LED', position: { x: 20000, y: 0, z: -40000 } }); manager.syncGraph(graph)
+    graph.components.push({ id: 'OUTLIER', type: 'LED', position: { x: 20000, y: 0, z: -40000 } }); manager.syncScene(graph.components, graph.wires)
     const state = manager.navigationSnapshot()
     assert.ok(state.boundsRevision > oldRevision); assert.ok(Number.isFinite(state.zoom) && state.zoom > 0)
     assert.ok(manager.camera.position.equals(position) && manager.target().equals(target) && manager.camera.quaternion.equals(heading))
@@ -81,14 +85,14 @@ test('viewport navigation recalibration updates full precision readback without 
 test('viewport navigation ignores transient drag/placement positions until the next committed graph snapshot', () => {
   const { manager } = setup()
   try {
-    const graph = fixture(); manager.syncGraph(graph); manager.fitCircuit()
+    const graph = fixture(); manager.syncScene(graph.components, graph.wires); manager.fitCircuit()
     const before = manager.navigationSnapshot(), position = manager.camera.position.clone()
     manager.previewMove('R', { x: 100000, y: 0, z: -100000 }); manager.setGhost('BREADBOARD', { x: -200000, y: 0, z: 0 })
     assert.equal(manager.navigationSnapshot().boundsRevision, before.boundsRevision)
     assert.equal(manager.navigationSnapshot().referenceDistance, before.referenceDistance)
     assert.ok(manager.camera.position.equals(position))
-    manager.setGhost(null); manager.syncGraph(graph); manager.fitCircuit(); assertCommittedVisible(manager)
-    graph.modules[1].position = { x: 3000, y: 0, z: -1000 }; manager.syncGraph(graph)
+    manager.setGhost(null); manager.syncScene(graph.components, graph.wires); manager.fitCircuit(); assertCommittedVisible(manager)
+    graph.components[1].position = { x: 3000, y: 0, z: -1000 }; manager.syncScene(graph.components, graph.wires)
     assert.ok(manager.camera.position.equals(position), 'a committed bounds change recalibrates but cannot auto-fit')
     manager.fitCircuit(); assertCommittedVisible(manager)
   } finally { manager.dispose() }
@@ -97,7 +101,7 @@ test('viewport navigation ignores transient drag/placement positions until the n
 test('viewport navigation finite commands are atomic and invalid commands cannot corrupt calibration', () => {
   const { manager, reports, wheel } = setup()
   try {
-    manager.syncGraph(fixture()); manager.fitCircuit(); manager.setZoom(500)
+    showFixture(manager, fixture()); manager.fitCircuit(); manager.setZoom(500)
     const position = manager.camera.position.clone(), target = manager.target(), state = manager.navigationSnapshot(), count = reports.length
     for (const invalid of [NaN, Infinity, -Infinity]) { manager.setZoom(invalid); manager.resize(invalid, 620); manager.zoomToArea(0, 0, invalid, 40); wheel(invalid) }
     assert.ok(manager.camera.position.equals(position) && manager.target().equals(target)); assert.deepEqual(manager.navigationSnapshot(), state); assert.equal(reports.length, count)
@@ -110,7 +114,7 @@ test('viewport navigation finite commands are atomic and invalid commands cannot
 test('viewport navigation collision stop is stable and Fit restores all committed geometry', () => {
   const { manager, wheel } = setup()
   try {
-    manager.syncGraph({ schema_version: '1.0', circuit_id: 'surface-stop', modules: [{ id: 'PSU', type: 'POWER_SUPPLY' }], connections: [] }); manager.fitCircuit(); manager.setZoom(100000)
+    manager.syncScene([{ id: 'PSU', type: 'POWER_SUPPLY' }], []); manager.fitCircuit(); manager.setZoom(100000)
     const stopped = manager.camera.position.clone(), state = manager.navigationSnapshot()
     const visibleSurface = new Raycaster(stopped, manager.camera.getWorldDirection(new Vector3())).intersectObject(manager.models.get('PSU')!, true).find(hit => hit.object instanceof Mesh && !hit.object.userData.isOutline)
     assert.ok(visibleSurface && visibleSurface.distance > 1e-6, 'camera keeps a positive gap before the rendered surface')
@@ -124,7 +128,7 @@ test('viewport navigation collision stop is stable and Fit restores all committe
 test('viewport navigation ordinary zoom retains panned collision focus and explicit Fit clears it', () => {
   const { manager } = setup()
   try {
-    manager.syncGraph({ schema_version: '1.0', circuit_id: 'panned-collision', modules: [{ id: 'PSU', type: 'POWER_SUPPLY' }], connections: [] }); manager.setViewOrientation('FRONT', false); manager.fitCircuit()
+    manager.syncScene([{ id: 'PSU', type: 'POWER_SUPPLY' }], []); manager.setViewOrientation('FRONT', false); manager.fitCircuit()
     const overview = manager.target()
     manager.setZoom(50); manager.pan(0, -5); manager.setZoom(500)
     const stopped = manager.navigationSnapshot()
@@ -157,7 +161,7 @@ test('viewport controller ordinary commands preserve target and enforce the real
 test('viewport navigation repeated wheel and toolbar zoom preserve calibration and active target after a pan', () => {
   const { manager, wheel } = setup()
   try {
-    manager.syncGraph(fixture()); manager.fitCircuit(); manager.pan(200, 100)
+    showFixture(manager, fixture()); manager.fitCircuit(); manager.pan(200, 100)
     const target = manager.target(), reference = manager.navigationSnapshot().referenceDistance
     for (let cycle = 0; cycle < 4; cycle++) {
       for (const requested of [50, 100, 200, 500, 1000, 150, 75]) {

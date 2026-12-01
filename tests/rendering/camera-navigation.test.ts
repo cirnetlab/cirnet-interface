@@ -1,9 +1,10 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { Mesh, Quaternion, Raycaster, Vector3 } from 'three'
-import { createPinia, setActivePinia } from 'pinia'
+import { createPinia } from 'pinia'
 import { defineComponent, h, nextTick, ref } from 'vue'
-import { useCircuitStore } from '../../src/stores/documents/circuit'
+import { getPartForType } from '../../src/data/partCatalog'
+import type { AssemblyPlacementView } from '../../src/three/scene/AssemblyScene'
 import { loadSfc, mountSfc } from '../helpers/vueSfc'
 import { createSceneManager } from '../../src/three/scene/SceneManager'
 import { buildCubeGeometry, projectCube, ORIENTATION_DIRECTIONS } from '../../src/components/workbench/chrome/viewCubeMath'
@@ -139,7 +140,7 @@ test('actual viewport resizing preserves camera pose and models while recalibrat
   const { manager } = setup()
   try {
     const graph = { schema_version: '1.0' as const, circuit_id: 'panels', modules: [{ id: 'A', type: 'CLOCK', position: { x: 0, y: 0, z: 0 } }, { id: 'B', type: 'LED', position: { x: 4, y: 0, z: 2 } }], connections: [{ source: 'A.OUT', destination: 'B.IN' }] }
-    manager.syncGraph(graph); manager.pan(1, 2); manager.orbit(30); manager.setZoom(137.5)
+    manager.syncScene(graph.modules, graph.connections); manager.pan(1, 2); manager.orbit(30); manager.setZoom(137.5)
     const snapshot = JSON.stringify(graph), position = manager.camera.position.clone(), heading = manager.camera.quaternion.clone(), zoom = manager.zoomPercent()
     const poses = [...manager.models.values()].map((model) => model.matrixWorld.clone())
     for (const [width, height] of [[900, 380], [1000, 700], [480, 600], [320, 150]]) {
@@ -187,7 +188,7 @@ test('wheel and toolbar use target-relative dolly with one reported zoom and rev
 test('toolbar and wheel reach 1000 percent with a close near plane and preserve model world poses', () => {
   const { manager, wheel } = setup()
   try {
-    manager.syncGraph({ schema_version: '1.0', circuit_id: 'close', modules: [{ id: 'BB', type: 'BREADBOARD' }], connections: [] })
+    manager.syncScene([{ id: 'BB', type: 'BREADBOARD' }], [])
     manager.setViewOrientation('TOP', false)
     const model = manager.models.get('BB')!, pose = model.matrixWorld.clone(), reference = manager.navigationSnapshot().referenceDistance
     manager.setZoom(1000)
@@ -224,7 +225,7 @@ test('surface-plane panGrab keeps an elevated grabbed point under the pointer wi
 test('close dolly stops before tall model surfaces for toolbar and native wheel, and zoom-out stays reversible', () => {
   const { manager, wheel } = setup()
   try {
-    manager.syncGraph({ schema_version: '1.0', circuit_id: 'collision', modules: [{ id: 'PS', type: 'POWER_SUPPLY' }], connections: [] })
+    manager.syncScene([{ id: 'PS', type: 'POWER_SUPPLY' }], [])
     manager.fitCircuit()
     const initial = manager.camera.position.clone()
     manager.setZoom(1000)
@@ -260,7 +261,7 @@ test('Zoom To Area focuses the actual wire surface and close dolly cannot enter 
   const { manager, wheel } = setup()
   try {
     const wire = { source: 'BB.contact:terminal:A:30', destination: 'BB.contact:terminal:J:34', metadata: { wireVisual: { version: 1, color: '#d8493f', routeMode: 'AUTO', thickness: .052, height: .04, controlPoints: [] } } }
-    manager.syncGraph({ schema_version: '1.0', circuit_id: 'wire-inspection', modules: [{ id: 'BB', type: 'BREADBOARD' }], connections: [wire] })
+    manager.syncScene([{ id: 'BB', type: 'BREADBOARD' }], [wire])
     manager.setViewOrientation('TOP', false)
     const p = manager.project(new Vector3(.26, .37, 0))
     assert.equal(manager.pick(p.x, p.y)?.kind, 'wire')
@@ -290,7 +291,7 @@ test('navigation and viewport aspect preserve uniform model and gizmo scale and 
   try {
     const graph = { schema_version: '1.0' as const, circuit_id: 'nav', modules: [{ id: 'A', type: 'CLOCK' }], connections: [] }
     const snapshot = JSON.stringify(graph)
-    manager.syncGraph(graph); manager.highlight('A')
+    manager.syncScene(graph.modules, graph.connections); manager.highlight('A')
     const model = manager.models.get('A')!, pose = model.matrixWorld.clone()
     const squareRatio = () => {
       manager.camera.updateMatrixWorld()
@@ -317,7 +318,7 @@ test('navigation and viewport aspect preserve uniform model and gizmo scale and 
 test('non-finite zoom, resize, move and pointer inputs leave the valid scene usable', () => {
   const { manager } = setup()
   try {
-    manager.syncGraph({ schema_version: '1.0', circuit_id: 'invalid', modules: [{ id: 'A', type: 'CLOCK' }], connections: [] })
+    manager.syncScene([{ id: 'A', type: 'CLOCK' }], [])
     const camera = manager.camera.position.clone(), projection = manager.camera.projectionMatrix.clone(), model = manager.models.get('A')!
     manager.setZoom(NaN); manager.setZoom(Infinity); manager.resize(Infinity, 700); manager.resize(1000, NaN)
     manager.previewMove('A', { x: NaN, y: 0, z: Infinity }); manager.panGrab(new Vector3(), NaN, Infinity)
@@ -425,7 +426,7 @@ test('area zoom uses a finite focal plane in empty space and actual foreground g
     assert.ok(centered.visible); assert.ok(manager.camera.position.y > 0)
     assert.ok(manager.camera.quaternion.angleTo(heading) < 1e-6)
     manager.resetView()
-    manager.syncGraph({ schema_version: '1.0', circuit_id: 'area', modules: [{ id: 'A', type: 'CLOCK', position: { x: 0, y: 2, z: 3 } }], connections: [] })
+    manager.syncScene([{ id: 'A', type: 'CLOCK', position: { x: 0, y: 2, z: 3 } }], [])
     const screen = manager.project(new Vector3(0, 2.1, 3)), picked = manager.pick(screen.x, screen.y)!
     assert.equal(picked.kind, 'module')
     assert.equal(manager.zoomToArea(screen.x - 50, screen.y - 50, screen.x + 50, screen.y + 50), true)
@@ -633,7 +634,7 @@ test('fitting models with negative Y never lowers the camera target below XZ or 
       manager.resize(1000, 700)
       const graph = { schema_version: '1.0' as const, circuit_id: 'low',
         modules: [{ id: 'A', type: 'CLOCK', position: { x: 0, y: -5, z: 0 } }], connections: [] }
-      manager.syncGraph(graph)
+      manager.syncScene(graph.modules, graph.connections)
       const snapshot = JSON.stringify(graph), pose = manager.models.get('A')!.matrixWorld.clone()
       assert.equal(manager.fitCircuit(), true)
       assert.ok(manager.target().y >= 0 && manager.camera.position.y >= 0)
@@ -907,40 +908,28 @@ test('face, edge and corner orientation changes preserve OrbitControls target an
   } finally { manager.dispose() }
 })
 
-test('ViewCube navigation never mutates CircuitGraph, models or history snapshot', () => {
+test('ViewCube navigation leaves native assembly placements and model matrices intact', () => {
   const { manager } = setup()
   try {
-    const graph = {
-      schema_version: '1.0' as const,
-      circuit_id: 'cad-cube',
-      modules: [
-        { id: 'CLK', type: 'CLOCK', position: { x: 1, y: 0, z: -2 } },
-        { id: 'LED', type: 'LED', position: { x: 5, y: 0, z: 2 } },
-        { id: 'BB', type: 'BREADBOARD', position: { x: -2, y: 0, z: 3 }, rotation: 90 },
-      ],
-      connections: [{ source: 'CLK.OUT', destination: 'LED.IN' }],
-    }
-    manager.syncGraph(graph)
-    setActivePinia(createPinia())
-    const store = useCircuitStore()
-    store.importGraph(graph)
-    store.moveModule('LED', { x: 6, y: 0, z: 2 }); store.undo()
-    const history = JSON.stringify({ past: store.past, future: store.future }), state = store.snapshot()
-    const snapshot = JSON.stringify(graph)
-    const poses = [...manager.models.values()].map((m) => m.matrixWorld.clone())
+    const placements: readonly AssemblyPlacementView[] = [
+      { id: 'LED', type: 'GENERIC_LED', part: getPartForType('GENERIC_LED')!, position: [10, 0, -20] },
+      { id: 'BB', type: 'BREADBOARD', position: [-20, 0, 30], transform: [0, 0, 1, 0, 1, 0, -1, 0, 0] },
+    ]
+    const snapshot = structuredClone(placements)
+    manager.showAssemblyPlacements(placements, [])
+    const assembly = manager.scene.getObjectByName('native-assembly')!
+    assert.equal(assembly.children.length, placements.length)
+    manager.scene.updateMatrixWorld(true)
+    const poses = assembly.children.map(model => model.matrixWorld.clone())
 
-    // Perform diverse ViewCube navigation actions
     for (const view of Object.keys(ORIENTATION_DIRECTIONS)) manager.setViewOrientation(view, false)
     for (let turn = 0; turn < 8; turn++) manager.orbit(45)
     manager.orbit(45, -15)
     manager.resetView()
+    manager.scene.updateMatrixWorld(true)
 
-    assert.equal(JSON.stringify(graph), snapshot, 'CircuitGraph must never be mutated by navigation')
-    assert.ok([...manager.models.values()].every((m, idx) => m.matrixWorld.equals(poses[idx])), 'Component matrices must remain unchanged')
-    assert.equal(store.snapshot(), state)
-    assert.equal(JSON.stringify({ past: store.past, future: store.future }), history)
-    store.redo(); assert.equal(store.graph!.modules[1].position!.x, 6)
-    store.undo(); assert.equal(store.snapshot(), state)
+    assert.deepEqual(placements, snapshot)
+    assembly.children.forEach((model, index) => assert.ok(model.matrixWorld.equals(poses[index])))
   } finally { manager.dispose() }
 })
 

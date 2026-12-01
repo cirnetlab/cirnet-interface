@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {computed,reactive,ref,watch} from 'vue'
 import {useInstrumentStore} from '../../stores/lab/instrument'
-import {useCircuitStore} from '../../stores/documents/circuit'
+import {useNativeWorkbench} from '../../composables/workbench/useNativeWorkbench'
 import {GENERATOR_LAYOUT,GENERATOR_CH1,GENERATOR_CH2,GENERATOR_SYNC,GENERATOR_THEME,GENERATOR_PARAMETER_LABELS} from '../../three/instruments/FunctionGeneratorArtwork'
 import InstrumentDial from './InstrumentDial.vue'
 import {useStationStore} from '../../stores/lab/station'
@@ -9,7 +9,8 @@ import {useExperimentStore} from '../../stores/lab/experiment'
 import {generatorConfigurationIssue,runtimeGeneratorIssue} from '../../types/station'
 import {parseDocumentJson} from '../../domain/document/json'
 import {parseLab} from '../../contracts/validation'
-const instrument=useInstrumentStore(),station=useStationStore(),experiment=useExperimentStore(),circuit=useCircuitStore()
+const instrument=useInstrumentStore(),station=useStationStore(),experiment=useExperimentStore()
+const {savedCircuit,nativeDocumentId}=useNativeWorkbench()
 const selectedChannel=ref<1|2>(1),formError=ref('')
 const declaredChannels=computed(()=>station.instrumentCapabilities?.generator.channels??0)
 const generatorAvailable=computed(()=>declaredChannels.value>0)
@@ -45,7 +46,8 @@ const fields:readonly {key:NumericField;label:string}[]=[{key:'frequency',label:
 const textDrafts=reactive<Partial<Record<NumericField,string>>>({})
 const inputText=(field:NumericField)=>instrument.requestedInputErrors[`generator.${selectedChannel.value}.${field}`]?.text??selectedDraft.value[field]
 for(const {key} of fields)watch(()=>inputText(key),()=>{delete textDrafts[key]},{flush:'sync'})
-watch([()=>instrument.principalId,()=>circuit.current?.id,()=>selectedChannel.value,()=>station.executionTarget?.station_id],()=>{
+watch([()=>instrument.principalId,nativeDocumentId,()=>savedCircuit.value?.documentId,
+ ()=>savedCircuit.value?.revision,selectedChannel,()=>station.executionTarget?.station_id],()=>{
  for(const {key} of fields)delete textDrafts[key]
 },{flush:'sync'})
 function change(field:NumericField,event:Event){

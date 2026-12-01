@@ -7,7 +7,7 @@ import { createPackageThumbnailCache, packageThumbnailCacheKey, type PackageThum
 import { buildComponent, disposeObject } from '../../src/three/ComponentModel'
 import { loadSfc, mountSfc } from '../helpers/vueSfc'
 import fixtures from '@cirnet/contracts/fixtures/flexible-mounting-parity.json' with { type: 'json' }
-import type { CircuitModule } from '../../src/types/circuit'
+import type { ComponentPose } from '../../src/types/circuit'
 
 const flush = async () => { await Promise.resolve(); await Promise.resolve(); await nextTick(); await new Promise(resolve => setTimeout(resolve, 0)); await nextTick() }
 const waitFor = async (condition: () => boolean) => {
@@ -59,11 +59,11 @@ test('generic LED thumbnails distinguish color and share identical colors withou
   } finally { blue.release(); green.release(); cache.dispose?.() }
 })
 
-test('thumbnail requests snapshot a flexible instance and its supporting board without retaining other graph modules', async () => {
-  const graph = JSON.parse(JSON.stringify(fixtures.cases[0]!.graph)) as { modules: CircuitModule[] }
-  const module = graph.modules.find(item => item.id === 'R')!, board = graph.modules.find(item => item.id === 'BB')!
+test('thumbnail requests snapshot a flexible instance and its supporting board without retaining other component poses', async () => {
+  const components = structuredClone(fixtures.cases[0]!.graph.modules) as ComponentPose[]
+  const module = components.find(item => item.id === 'R')!, board = components.find(item => item.id === 'BB')!
   const backend = deferredRenderer(), cache = createPackageThumbnailCache({ idleDelayMs: 0, createRenderer: () => backend.renderer })
-  const lease = cache.acquire(module.type, module.properties, { module, modules: graph.modules })
+  const lease = cache.acquire(module.type, module.properties, { module, modules: components })
   if (module.mount?.kind !== 'breadboard-flexible') assert.fail('fixture needs a flexible mount')
   module.mount.bodyPose.rotation.z = 80
   board.rotation = 90

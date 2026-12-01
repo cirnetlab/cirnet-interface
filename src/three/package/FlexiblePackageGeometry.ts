@@ -1,14 +1,14 @@
 import { Box3, Group, Mesh, Vector3, type BufferGeometry } from 'three'
 import { getPartForType, MM_TO_WORLD,packageLeadCollisionRadiusMm, type PartDefinition } from '../../data/partCatalog'
 import { inverseTransformPoint, isFlexibleMount, resolveFlexibleGeometry, rotationMatrix, subtractPoint, type FlexibleGeometry } from '../../electrical/mounting/flexibleGeometry'
-import type { CircuitModule } from '../../types/circuit'
+import type { SceneComponent } from '../scene/SceneContent'
 import type { Point3 } from '../../types/circuit'
 import { createFlexibleLeadPathGeometry } from './LeadGeometry'
 import {packageLeadSweepOptions} from './PackageFeedthrough'
 
 const signatures = new WeakMap<Group, string>()
 /** Renderer adapter: all coordinates are derived from the canonical board-local mount. */
-export function updateFlexiblePackageGeometry(group: Group, module: CircuitModule, modules: CircuitModule[]): void {
+export function updateFlexiblePackageGeometry(group: Group, module: SceneComponent, modules: SceneComponent[]): void {
   if (!isFlexibleMount(module.mount)) return
   const board = modules.find(item => item.id === module.mount!.boardId), part = getPartForType(module.type,module.mount)
   if (!board || !part) throw Error('Flexible rendering requires its mounting breadboard.')

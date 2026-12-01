@@ -37,7 +37,7 @@ test('a complete 360 degree Orbit preserves instrument assemblies, screen resour
   const graph = { schema_version: '1.0' as const, circuit_id: 'orbit-visuals', modules: ['DC_SUPPLY', 'OSCILLOSCOPE', 'GENERATOR'].map((type, index) => ({ id: type, type, position: { x: index * 5, y: 0, z: 0 }, properties: type === 'DC_SUPPLY' ? { voltage: 5, power_on: false } : {} })), connections: [] }
   const before = JSON.stringify(graph)
   try {
-    manager.resize(1280, 720); manager.syncGraph(graph); manager.setZoom(50)
+    manager.resize(1280, 720); manager.syncScene(graph.modules, graph.connections); manager.setZoom(50)
     const direction = manager.cameraDirection().clone(), radius = manager.camera.position.distanceTo(manager.target())
     const resources: { mesh: Mesh; geometry: Mesh['geometry']; material: Mesh['material']; position: number[] }[] = []
     for (const model of manager.models.values()) model.traverse(object => { if (object instanceof Mesh) resources.push({ mesh: object, geometry: object.geometry, material: object.material, position: object.position.toArray() }) })

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { InstancedMesh, Matrix4, Mesh, PerspectiveCamera, Vector3 } from 'three'
 import { createWireLayer } from '../../src/three/wires/WireLayer'
 import { defaultWireVisual, readWireVisual } from '../../src/wires/presentation/wireVisual'
-import type { CircuitConnection } from '../../src/types/circuit'
+import type { WirePresentation } from '../../src/types/circuit'
 import { deriveWireParts } from '../../src/three/wires/WireTerminals'
 import { solveWireRoute } from '../../src/wires/routing/wireRouting'
 import { assertHealthyWireGeometry } from '../helpers/wireGeometryAssertions'
@@ -11,7 +11,7 @@ import { assertHealthyWireGeometry } from '../helpers/wireGeometryAssertions'
 test('wire layer renders explicit low routes and changes color without replacing geometry', () => {
   const positions: Record<string, Vector3> = { 'A.OUT': new Vector3(0, .36, 0), 'B.IN': new Vector3(2, .36, 2), 'C.OUT': new Vector3(0, .36, 4), 'D.IN': new Vector3(2, .36, 4) }
   const layer = createWireLayer(e => positions[e] ?? null)
-  const wire: CircuitConnection = { source: 'A.OUT', destination: 'B.IN', metadata: { wireVisual: { ...defaultWireVisual(), routeMode: 'FREE', color: '#d8493f', controlPoints: [{ space: 'world', position: { x: 2, y: .36, z: 0 } }] } } }
+  const wire: WirePresentation = { source: 'A.OUT', destination: 'B.IN', metadata: { wireVisual: { ...defaultWireVisual(), routeMode: 'FREE', color: '#d8493f', controlPoints: [{ space: 'world', position: { x: 2, y: .36, z: 0 } }] } } }
   try {
     layer.sync([wire, { source: 'C.OUT', destination: 'D.IN' }])
     const [mesh, other] = layer.group.children as Mesh[]

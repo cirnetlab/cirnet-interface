@@ -8,7 +8,7 @@ test('grid fade and footprint follow the camera rather than selected model bound
   const draw=()=>{const pending=frames.splice(0);pending.forEach(callback=>callback(0))}
   try {
     manager.resize(1000,700)
-    manager.syncGraph({schema_version:'1.0',circuit_id:'grid-independence',modules:[{id:'A',type:'CLOCK'}],connections:[]})
+    manager.syncScene([{id:'A',type:'CLOCK'}], [])
     manager.highlight('A');draw()
     const grid=manager.grid, geometry=grid.geometry, material=grid.material
     const focus=material.uniforms.focus.value.clone(),scale=grid.scale.clone(),pose=manager.camera.matrixWorld.clone()
@@ -19,7 +19,7 @@ test('grid fade and footprint follow the camera rather than selected model bound
     assert.ok(material.uniforms.focus.value.equals(focus),'selecting and moving a model cannot move the fade center')
     assert.deepEqual(uniforms(),before,'model-dependent clip changes cannot alter grid appearance')
     assert.ok(grid.scale.equals(scale))
-    manager.syncGraph(null);draw()
+    manager.syncScene([], []);draw()
     assert.deepEqual(uniforms(),before,'empty workspace keeps the same camera-owned grid')
     assert.equal(grid.geometry,geometry);assert.equal(grid.material,material,'updates allocate no grid resources')
   } finally {manager.dispose()}

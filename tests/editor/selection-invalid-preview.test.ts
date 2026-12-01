@@ -90,7 +90,7 @@ test('invalid multiwire projection survives deleted originals, reuses its render
     assert.ok(error instanceof PasteCandidateError)
     return error
   }
-  const show = (error: PasteCandidateError) => preview.show(error.previewGraph, error.selection, false, buildSelectionGhostRoutes(error.snapshot, error.transformPoint))
+  const show = (error: PasteCandidateError) => preview.show(error.previewGraph.modules, error.previewGraph.connections, error.selection, false, buildSelectionGhostRoutes(error.snapshot.sourceModules, error.snapshot.sourceConnections ?? error.snapshot.connections, error.snapshot.connections, error.transformPoint))
   try {
     show(errorAt('BB.contact:terminal:A:63'))
     const ghosts: Mesh[] = []

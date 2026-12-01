@@ -1,13 +1,16 @@
-import { test, beforeEach } from 'node:test'
+import { test, beforeEach, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { createPinia, setActivePinia } from 'pinia'
 import { useStationStore } from '../../src/stores/lab/station'
-import { useCircuitStore } from '../../src/stores/documents/circuit'
+import { virtualDigitalApi } from '../../src/services/api/virtualDigital'
+import { deferred } from '../helpers/capture'
+import { projection } from '../application/nativeProjectFixtures'
 import { configureApiClient } from '../../src/services/api/client'
 import { stationStatus, isStationDescriptor } from '../../src/types/station'
 import { stationFixture } from '../helpers/station'
 
 beforeEach(() => setActivePinia(createPinia()))
+afterEach(() => configureApiClient({}))
 
 test('wire station states have five distinct frontend outcomes', () => {
   const cases = [
@@ -66,54 +69,41 @@ test('station state must be a string enum, never a coerced array or value', () =
   }
 })
 
-test('new drafts are independent schema v1 graphs and opening preserves their contents', () => {
-  const store = useCircuitStore()
-  const first = store.createDraft('AND exercise')
-  assert.deepEqual(store.graph?.modules, [])
-  assert.equal(store.graph?.schema_version, '1.0')
-  store.renameCurrent('Renamed exercise')
-  const second = store.createDraft('Second')
-  assert.notEqual(first, second)
-  store.openDraft(first)
-  assert.equal(store.current?.name, 'Renamed exercise')
-  assert.equal(store.drafts.length, 2)
+test('the canonical validator accepts native 1.3 and rejects an older graph before transport', async () => {
+  const requests: unknown[] = []
+  configureApiClient({ fetcher: async (url, options) => {
+    assert.equal(String(url), '/api/v3/circuits/validate')
+    assert.equal(options?.method, 'POST')
+    requests.push(JSON.parse(String(options?.body)))
+    return Response.json({ valid: true, code: 'VALID', message: 'Valid native projection' })
+  } })
+  const signal = new AbortController().signal
+  await assert.rejects(virtualDigitalApi.validate({ schema_version: '1.2', circuit_id: 'old', modules: [], connections: [] }, signal))
+  assert.deepEqual(requests, [])
+  await virtualDigitalApi.validate(projection(), signal)
+  assert.deepEqual(requests, [projection()])
 })
 
-test('validation results are invalidated when the graph changes', async () => {
-  configureApiClient({ fetcher: async () => Response.json({ valid: true, code: 'VALID', message: 'Valid graph' }) })
-  const store = useCircuitStore()
-  store.createDraft('First')
-  await store.validateCurrent()
-  assert.equal(store.validation?.valid, true)
-  store.graph!.modules.push({ id: 'SW1', type: 'DIGITAL_SWITCH' })
-  assert.equal(store.validation, null)
-})
-
-test('late validation cannot approve a changed graph or a newly selected draft', async () => {
-  let complete!: (response: Response) => void
-  configureApiClient({ fetcher: async () => new Promise<Response>((resolve) => { complete = resolve }) })
-  const store = useCircuitStore()
-  store.createDraft('First')
-  const pending = store.validateCurrent()
-  store.createDraft('Second')
-  complete(Response.json({ valid: true, code: 'VALID', message: 'Valid graph' }))
-  await pending
-  assert.equal(store.validation, null)
-  assert.equal(store.validating, false)
-  assert.equal(store.current?.name, 'Second')
-})
-
-test('a graph edited while validation is pending cannot receive the old approval', async () => {
-  let complete!: (response: Response) => void
-  configureApiClient({ fetcher: async () => new Promise<Response>((resolve) => { complete = resolve }) })
-  const store = useCircuitStore()
-  store.createDraft('First')
-  const pending = store.validateCurrent()
-  store.graph!.modules.push({ id: 'U1', type: '74HC08' })
-  complete(Response.json({ valid: true, code: 'VALID', message: 'Valid graph' }))
-  await pending
-  assert.equal(store.validation, null)
-  assert.equal(store.validating, false)
+test('a cancelled validation request cannot approve a superseded native projection', async () => {
+  const requested = deferred<AbortSignal>(), reply = deferred<Response>()
+  const next = { ...projection(), circuit_id: 'next-native-reference' }
+  configureApiClient({ fetcher: async (_url, options) => {
+    const graph = JSON.parse(String(options?.body))
+    if (graph.circuit_id === 'next-native-reference') {
+      return Response.json({ valid: false, code: 'INVALID', message: 'Native projection has a disconnected port.' })
+    }
+    requested.resolve(options!.signal!)
+    return reply.promise
+  } })
+  const source = new AbortController()
+  const validating = virtualDigitalApi.validate(projection(), source.signal)
+  const rejected = assert.rejects(validating, { code: 'REQUEST_CANCELLED' })
+  const signal = await requested.promise
+  source.abort()
+  assert.equal(signal.aborted, true)
+  await assert.rejects(virtualDigitalApi.validate(next, new AbortController().signal), /disconnected port/)
+  reply.resolve(Response.json({ valid: true, code: 'VALID', message: 'Previous revision' }))
+  await rejected
 })
 
 test('an older discovery response cannot overwrite a newer refresh', async () => {

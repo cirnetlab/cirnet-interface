@@ -28,7 +28,8 @@ export function applyPowerSupplyControls(group: Group, properties?: Record<strin
   const type = group.userData.type as string, electrical = type === 'DC_SUPPLY'
   for (const [i, key] of (['voltage_v', 'current_limit_a'] as const).entries()) {
     const knob = group.getObjectByName(`supply-knob-${i}`)
-    if (knob) knob.rotation.z = -((electrical && key === 'current_limit_a' ? 0 : supplyControlValue(properties, key, type) as number) / supplyControlMaximum(key) - 0.5) * Math.PI * 1.5
+    const requested = key === 'current_limit_a' && electrical && !group.userData.requestedCurrentLimit
+    if (knob) knob.rotation.z = -((requested ? 0 : supplyControlValue(properties, key, type) as number) / supplyControlMaximum(key) - 0.5) * Math.PI * 1.5
   }
   const on = supplyControlValue(properties, 'power_on', type) as boolean, rocker = group.getObjectByName('power-switch')
   if (rocker) rocker.rotation.x = on ? -0.18 : 0.18
@@ -122,8 +123,9 @@ function legendsTexture(w: number, h: number) {
 
 // The detailed case is shared by the legacy visual instrument and electrical DC
 // source. Only the latter binds the existing PLUS/MINUS endpoints to its posts.
-export function addPowerSupplyModel(group: Group, [w, h, d]: readonly number[]) {
+export function addPowerSupplyModel(group: Group, [w, h, d]: readonly number[], requestedCurrentLimit = false) {
   const electrical = group.userData.type === 'DC_SUPPLY'
+  group.userData.requestedCurrentLimit = requestedCurrentLimit
   // Only collars and fasteners expose metal. Enclosure paint and plastic grips
   // must not inherit the conductive reflectance of their substrate.
   const mat = (color: string, metalness = 0, roughness = 0.55) => metalness >= .65
@@ -135,7 +137,7 @@ export function addPowerSupplyModel(group: Group, [w, h, d]: readonly number[]) 
   const box = (name: string, sx: number, sy: number, sz: number, x: number, y: number, z: number, color: string, parent = group) => add(name, new Mesh(new BoxGeometry(sx, sy, sz), mat(color)), x, y, z, false, parent)
   const control = (name: string, key: SupplyControl, x: number, y: number, z: number) => {
     const pivot = new Group(); pivot.name = name; pivot.position.set(x, y, z)
-    if (!(electrical && key === 'current_limit_a')) pivot.userData = { kind: 'control', id: group.userData.id, control: key }
+    if (!electrical || key !== 'current_limit_a' || requestedCurrentLimit) pivot.userData = { kind: 'control', id: group.userData.id, control: key }
     group.add(pivot); return pivot
   }
   const front = d / 2, panelY = (h + 0.14) / 2

@@ -2,16 +2,22 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { Raycaster, Vector3 } from 'three'
 import { buildComponent, disposeObject } from '../../src/three/ComponentModel'
-import { snapPosition } from '../../src/composables/editor/useCircuitEditor'
-import type { CircuitModule } from '@cirnet/contracts/dto'
+import type { ComponentPose } from '../../src/types/circuit'
 import { getBreadboardGeometrySpec } from '../../src/geometry/breadboard/BreadboardGeometrySpec'
-import { breadboardBodiesOverlap, isMechanicalBreadboardDock } from '../../src/geometry/breadboard/breadboardDocking'
+import { breadboardBodiesOverlap, isMechanicalBreadboardDock, snapBreadboardPosition } from '../../src/geometry/breadboard/breadboardDocking'
 import { createSceneManager } from '../../src/three/scene/SceneManager'
 
 const types = ['BREADBOARD', 'BREADBOARD_630', 'BREADBOARD_100'] as const
 const depths = [2.66, 1.86, .52]
 const directions = [new Vector3(0, 0, -1), new Vector3(0, 0, 1), new Vector3(1, 0, 0), new Vector3(-1, 0, 0)]
 const up = new Vector3(0, 1, 0)
+
+// Supply the free-grid position separately from the exact pointer position.
+function dockPosition(point: { x: number; z: number }, scene: ComponentPose[], type: string, rotation = 0, axis?: 'x' | 'z') {
+  const base = { x: axis === 'z' ? point.x : Math.round(point.x * 2) / 2, z: axis === 'x' ? point.z : Math.round(point.z * 2) / 2 }
+  const { x, y, z } = snapBreadboardPosition(point, base, scene, type, null, 0, rotation, axis)
+  return { x, y, z }
+}
 
 // Raycast the production housing rather than asserting its catalog center spacing.
 function seam(a: ReturnType<typeof buildComponent>, b: ReturnType<typeof buildComponent>, normal: Vector3, tangent: Vector3, sample: number, y: number) {
@@ -29,9 +35,9 @@ test('docked housing straight edges leave at most a tiny seam at body and near-d
         const normal = direction.clone().applyAxisAngle(up, rotation * Math.PI / 180)
         const tangent = new Vector3(direction.z === 0 ? 0 : 1, 0, direction.z === 0 ? 1 : 0).applyAxisAngle(up, rotation * Math.PI / 180)
         const distance = direction.z === 0 ? 9 : (depths[first] + depths[second]) / 2
-        const fixed: CircuitModule = { id: 'A', type: types[first], rotation, position: { x: 0, y: 0, z: 0 } }
+        const fixed: ComponentPose = { id: 'A', type: types[first], rotation, position: { x: 0, y: 0, z: 0 } }
         const raw = normal.clone().multiplyScalar(distance + .1).addScaledVector(tangent, .1)
-        const position = snapPosition(raw, true, [fixed], types[second], null, 0, rotation)
+        const position = dockPosition(raw, [fixed], types[second], rotation)
         const a = buildComponent(fixed), b = buildComponent({ id: 'B', type: types[second], rotation, position })
         try {
           for (const y of [.04, .2, .327]) {
@@ -45,9 +51,9 @@ test('docked housing straight edges leave at most a tiny seam at body and near-d
 })
 
 test('incompatible quarter-turned joints cannot be treated as an AABB mechanical dock', () => {
-  const fixed: CircuitModule = { id: 'A', type: 'BREADBOARD', position: { x: 0, y: 0, z: 0 } }
+  const fixed: ComponentPose = { id: 'A', type: 'BREADBOARD', position: { x: 0, y: 0, z: 0 } }
   for (const rotation of [90, 180, 270]) {
-    const position = snapPosition({ x: 0, z: rotation === 180 ? 2.66 : 5.83 }, true, [fixed], 'BREADBOARD', null, 0, rotation)
+    const position = dockPosition({ x: 0, z: rotation === 180 ? 2.66 : 5.83 }, [fixed], 'BREADBOARD', rotation)
     const a = buildComponent(fixed), b = buildComponent({ id: 'B', type: 'BREADBOARD', rotation, position })
     try {
       for (const sample of [-.185, -.15, 0, .15, .185]) {
@@ -59,10 +65,10 @@ test('incompatible quarter-turned joints cannot be treated as an AABB mechanical
 })
 
 test('a 2-column 3-row breadboard cluster has uniform horizontal and vertical rendered seams without drift', () => {
-  const modules: CircuitModule[] = [], models: ReturnType<typeof buildComponent>[] = []
+  const modules: ComponentPose[] = [], models: ReturnType<typeof buildComponent>[] = []
   try {
     for (let row = 0; row < 3; row++) for (let col = 0; col < 2; col++) {
-      const position = snapPosition({ x: col * 9 + .1, z: row * 2.66 + .1 }, true, modules, 'BREADBOARD')
+      const position = dockPosition({ x: col * 9 + .1, z: row * 2.66 + .1 }, modules, 'BREADBOARD')
       const module = { id: `${row}-${col}`, type: 'BREADBOARD', position }
       modules.push(module); models.push(buildComponent(module))
       assert.deepEqual(position, { x: col * 9, y: 0, z: row * 2.66 })
@@ -80,10 +86,10 @@ test('a 2-column 3-row breadboard cluster has uniform horizontal and vertical re
 
 test('all mating keys retain small clearance without any plastic intersection along the seam', () => {
   for (const direction of directions) for (const type of types) {
-    const fixed: CircuitModule = { id: 'A', type, position: { x: 0, y: 0, z: 0 } }
+    const fixed: ComponentPose = { id: 'A', type, position: { x: 0, y: 0, z: 0 } }
     const distance = direction.z === 0 ? 9 : depths[types.indexOf(type)]
-    const position = snapPosition(direction.clone().multiplyScalar(distance + .1), true, [fixed], type)
-    const incoming: CircuitModule = { id: 'B', type, position }, a = buildComponent(fixed), b = buildComponent(incoming)
+    const position = dockPosition(direction.clone().multiplyScalar(distance + .1), [fixed], type)
+    const incoming: ComponentPose = { id: 'B', type, position }, a = buildComponent(fixed), b = buildComponent(incoming)
     try {
       assert.equal(isMechanicalBreadboardDock(fixed, incoming), true)
       assert.equal(breadboardBodiesOverlap(fixed, incoming), false)
@@ -100,16 +106,16 @@ test('all mating keys retain small clearance without any plastic intersection al
 
 test('mechanical docking follows both local frames at arbitrary yaw, rejects mismatched joints and another occupied board', () => {
   const normal = new Vector3(0, 0, 1).applyAxisAngle(up, 37 * Math.PI / 180)
-  const fixed: CircuitModule = { id: 'A', type: 'BREADBOARD_630', rotation: 37, position: { x: 1, y: 0, z: 2 } }
+  const fixed: ComponentPose = { id: 'A', type: 'BREADBOARD_630', rotation: 37, position: { x: 1, y: 0, z: 2 } }
   const raw = normal.clone().multiplyScalar(1.19 + .1).add(new Vector3(1, 0, 2))
-  const position = snapPosition(raw, true, [fixed], 'BREADBOARD_100', null, 0, 37)
-  const incoming: CircuitModule = { id: 'B', type: 'BREADBOARD_100', rotation: 37, position }
+  const position = dockPosition(raw, [fixed], 'BREADBOARD_100', 37)
+  const incoming: ComponentPose = { id: 'B', type: 'BREADBOARD_100', rotation: 37, position }
   assert.equal(isMechanicalBreadboardDock(fixed, incoming), true)
   assert.equal(breadboardBodiesOverlap(fixed, incoming), false)
-  assert.deepEqual(snapPosition(position, true, [fixed], incoming.type, null, 0, 37), position, 'a valid dock cannot be pushed away by its joint envelope')
+  assert.deepEqual(dockPosition(position, [fixed], incoming.type, 37), position, 'a valid dock cannot be pushed away by its joint envelope')
   assert.equal(isMechanicalBreadboardDock(fixed, { ...incoming, rotation: 127 }), false)
   const snapshot = JSON.stringify([fixed, incoming])
-  const another = { id: 'C', type: incoming.type, rotation: 37, position: snapPosition(raw, true, [fixed, incoming], incoming.type, null, 0, 37) }
+  const another = { id: 'C', type: incoming.type, rotation: 37, position: dockPosition(raw, [fixed, incoming], incoming.type, 37) }
   assert.equal(breadboardBodiesOverlap(another, incoming), false)
   assert.equal(breadboardBodiesOverlap(another, fixed), false)
   assert.equal(JSON.stringify([fixed, incoming]), snapshot)
@@ -117,7 +123,7 @@ test('mechanical docking follows both local frames at arbitrary yaw, rejects mis
 
 test('docking via an axis handle preserves the locked coordinate even near the mating tolerance', () => {
   const fixed = { id: 'A', type: 'BREADBOARD_630', position: { x: 0, y: 0, z: 0 } }
-  const position = snapPosition({ x: 8.9, z: .0001 }, true, [fixed], fixed.type, null, 0, 0, 'x')
+  const position = dockPosition({ x: 8.9, z: .0001 }, [fixed], fixed.type, 0, 'x')
   assert.equal(position.z, .0001)
   assert.equal(position.x, 9)
   assert.equal(breadboardBodiesOverlap(fixed, { id: 'B', type: fixed.type, position }), false)
@@ -126,10 +132,10 @@ test('docking via an axis handle preserves the locked coordinate even near the m
 test('real housing seam edges remain below one pixel in TOP and oblique camera views', () => {
   const manager = createSceneManager({ renderer: { setSize() {}, render() {}, dispose() {} }, requestFrame: () => 1, cancelFrame() {} })
   manager.resize(1100, 720)
-  const modules: CircuitModule[] = []
-  for (let row = 0; row < 3; row++) for (let col = 0; col < 2; col++) modules.push({ id: `${row}-${col}`, type: 'BREADBOARD', position: snapPosition({ x: col * 9 + .1, z: row * 2.66 + .1 }, true, modules, 'BREADBOARD') })
+  const modules: ComponentPose[] = []
+  for (let row = 0; row < 3; row++) for (let col = 0; col < 2; col++) modules.push({ id: `${row}-${col}`, type: 'BREADBOARD', position: dockPosition({ x: col * 9 + .1, z: row * 2.66 + .1 }, modules, 'BREADBOARD') })
   try {
-    manager.syncGraph({ schema_version: '1.0', circuit_id: 'cluster', modules, connections: [] }); manager.fitCircuit()
+    manager.syncScene(modules, []); manager.fitCircuit()
     const models = [...manager.models.values()]
     for (const view of ['TOP', 'TOP-FRONT', 'TOP-BACK-RIGHT']) {
       manager.setViewOrientation(view, false)
@@ -150,8 +156,8 @@ test('real housing seam edges remain below one pixel in TOP and oblique camera v
 })
 
 test('an imported fractional pose and non-quarter yaw retain exact mating planes after snapping', () => {
-  const fixed: CircuitModule = { id: 'A', type: 'BREADBOARD_630', rotation: 37, position: { x: 1.234567, y: 0, z: 2.345678 } }
-  const incoming: CircuitModule = { id: 'B', type: fixed.type, rotation: 37, position: snapPosition({ x: 2.4141244453780146, z: 3.9110035996926937 }, true, [fixed], fixed.type, null, 0, 37) }
+  const fixed: ComponentPose = { id: 'A', type: 'BREADBOARD_630', rotation: 37, position: { x: 1.234567, y: 0, z: 2.345678 } }
+  const incoming: ComponentPose = { id: 'B', type: fixed.type, rotation: 37, position: dockPosition({ x: 2.4141244453780146, z: 3.9110035996926937 }, [fixed], fixed.type, 37) }
   const a = buildComponent(fixed), b = buildComponent(incoming)
   try {
     const normal = new Vector3(0, 0, 1).applyAxisAngle(up, 37 * Math.PI / 180), tangent = new Vector3(1, 0, 0).applyAxisAngle(up, 37 * Math.PI / 180)
@@ -161,11 +167,11 @@ test('an imported fractional pose and non-quarter yaw retain exact mating planes
 })
 
 test('far pointer-follow over 500 settled boards stays within a CPU frame budget', (t) => {
-  const modules: CircuitModule[] = Array.from({ length: 500 }, (_, i) => ({ id: `B${i}`, type: types[i % 3], position: { x: i % 20 * 12, y: 0, z: Math.floor(i / 20) * 4 } }))
+  const modules: ComponentPose[] = Array.from({ length: 500 }, (_, i) => ({ id: `B${i}`, type: types[i % 3], position: { x: i % 20 * 12, y: 0, z: Math.floor(i / 20) * 4 } }))
   const samples: number[] = []
   for (let i = 0; i < 17; i++) {
     const start = performance.now()
-    const position = snapPosition({ x: 500, z: 500 }, true, modules, 'BREADBOARD')
+    const position = dockPosition({ x: 500, z: 500 }, modules, 'BREADBOARD')
     const elapsed = performance.now() - start
     assert.deepEqual(position, { x: 500, y: 0, z: 500 })
     if (i >= 5) samples.push(elapsed)
@@ -189,11 +195,11 @@ test('settled housing geometry responds to in-place move, rotate and type change
 })
 
 test('a constrained axis keeps its transverse coordinate and exact rotated mating plane', () => {
-  const fixed: CircuitModule = { id: 'A', type: 'BREADBOARD_630', rotation: 37, position: { x: 1.234567, y: 0, z: 2.345678 } }
+  const fixed: ComponentPose = { id: 'A', type: 'BREADBOARD_630', rotation: 37, position: { x: 1.234567, y: 0, z: 2.345678 } }
   const normal = new Vector3(1, 0, 0).applyAxisAngle(up, 37 * Math.PI / 180), tangent = new Vector3(0, 0, 1).applyAxisAngle(up, 37 * Math.PI / 180)
   const raw = new Vector3(fixed.position!.x, 0, fixed.position!.z).addScaledVector(normal, 9)
   raw.x += .1; raw.z += .0001
-  const position = snapPosition(raw, true, [fixed], fixed.type, null, 0, 37, 'x')
+  const position = dockPosition(raw, [fixed], fixed.type, 37, 'x')
   assert.equal(position.z, raw.z)
   const a = buildComponent(fixed), b = buildComponent({ id: 'B', type: fixed.type, rotation: 37, position })
   try {

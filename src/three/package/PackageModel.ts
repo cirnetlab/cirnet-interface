@@ -1,10 +1,10 @@
 import { Group, Mesh, MeshStandardMaterial, Vector3 } from 'three'
 import { getPartForType, getPartForModule, MM_TO_WORLD, type PartDefinition } from '../../data/partCatalog'
-import type { CircuitModule } from '../../types/circuit'
+import type { SceneComponent } from '../scene/SceneContent'
 import { inverseTransformPoint, isFlexibleMount, resolveFlexibleGeometry, rotationMatrix, subtractPoint } from '../../electrical/mounting/flexibleGeometry'
 
 /** Package-local origin is the lead contact plane, in the canonical footprint frame. */
-export function packagePinAnchor(type: string, pinId: string, module?: CircuitModule, modules: CircuitModule[] = []): Vector3 | null {
+export function packagePinAnchor(type: string, pinId: string, module?: SceneComponent, modules: SceneComponent[] = []): Vector3 | null {
   if(module&&isFlexibleMount(module.mount)){
     const part=getPartForModule(module),board=modules.find(item=>item.id===module.mount!.boardId)
     if(!part||!board)throw Error('Flexible pin resolution requires its supporting board.')

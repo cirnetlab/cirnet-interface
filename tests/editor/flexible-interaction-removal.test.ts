@@ -12,7 +12,7 @@ test('selected historical flexible assemblies expose only endpoint handles, with
  const manager=createSceneManager({renderer:{setSize(){},render(){},dispose(){}},requestFrame:()=>1,cancelFrame(){}})
  try{
   manager.resize(1000,700);const graph=structuredClone(fixtures.cases.find(f=>f.valid)!.graph) as CircuitGraph
-  manager.syncGraph(graph);const module=graph.modules.find(m=>m.mount)!;manager.highlight(module.id)
+  manager.syncScene(graph.modules, graph.connections);const module=graph.modules.find(m=>m.mount)!;manager.highlight(module.id)
   const center=manager.models.get(module.id)!.position.clone();manager.camera.position.copy(center).add({x:0,y:3,z:3});manager.camera.lookAt(center);manager.camera.updateMatrixWorld()
   manager.flexibleHandlePosition('pin-0')
   const handles=manager.scene.getObjectByName('flexible-edit-handles')!
@@ -27,9 +27,9 @@ test('historical descriptor preview, cancellation and undo reconstruct body dime
  const manager=createSceneManager({renderer:{setSize(){},render(){},dispose(){}},requestFrame:()=>1,cancelFrame(){}})
  const bodySize=()=>new Box3().setFromObject(manager.models.get('R')!.getObjectByName('flexible-rigid-body')!).getSize(new Vector3()).toArray()
  try{
-  manager.syncGraph(graph);const original=manager.models.get('R'),before=bodySize()
-  manager.syncGraph(next);const compact=manager.models.get('R');assert.notEqual(compact,original,'a changed package reconstructs the body rather than recoloring old dimensions');const after=bodySize();assert.notDeepEqual(after,before)
-  manager.syncGraph(graph);assert.notEqual(manager.models.get('R'),compact);assert.deepEqual(bodySize(),before,'cancel/Undo restores the original descriptor dimensions')
-  manager.syncGraph(next);assert.deepEqual(bodySize(),after,'apply/Redo restores the previewed descriptor dimensions')
+  manager.syncScene(graph.modules, graph.connections);const original=manager.models.get('R'),before=bodySize()
+  manager.syncScene(next.modules, next.connections);const compact=manager.models.get('R');assert.notEqual(compact,original,'a changed package reconstructs the body rather than recoloring old dimensions');const after=bodySize();assert.notDeepEqual(after,before)
+  manager.syncScene(graph.modules, graph.connections);assert.notEqual(manager.models.get('R'),compact);assert.deepEqual(bodySize(),before,'cancel/Undo restores the original descriptor dimensions')
+  manager.syncScene(next.modules, next.connections);assert.deepEqual(bodySize(),after,'apply/Redo restores the previewed descriptor dimensions')
  }finally{manager.dispose()}
 })

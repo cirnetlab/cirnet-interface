@@ -1,5 +1,5 @@
 import { BackSide, BufferGeometry, Color, Group, InstancedMesh, Line, LineBasicMaterial, Matrix4, Mesh, MeshBasicMaterial, MeshStandardMaterial, SphereGeometry, Vector3, type PerspectiveCamera } from 'three'
-import type { CircuitConnection, Point3, WireIdentity, WireVisual } from '../../types/circuit'
+import type { Point3, WireIdentity, WireVisual } from '../../types/circuit'
 import { copyWireVisual, readWireVisual, wireKey } from '../../wires/presentation/wireVisual'
 import { solveWireRoute, type SolvedWireRoute, type WireRouteContext } from '../../wires/routing/wireRouting'
 import { buildWireGeometry, roundedWirePoints } from './WireGeometry'
@@ -8,14 +8,19 @@ import { renderWireDiameter } from '../../wires/presentation/wireAppearance'
 import { createWireTerminals, deriveWireParts, type WireParts } from './WireTerminals'
 import { createWireLayoutCache, type WireLayoutInput } from '../../wires/routing/wireLayout'
 
-interface WireRecord { mesh: Mesh<BufferGeometry, MeshStandardMaterial>; pick: Line; connection: CircuitConnection; signature: string; route: SolvedWireRoute; parts: WireParts }
+export type WireLayerConnection = WireIdentity & { metadata?: Record<string, unknown> }
+interface WireRecord { mesh: Mesh<BufferGeometry, MeshStandardMaterial>; pick: Line; connection: WireLayerConnection; signature: string; route: SolvedWireRoute; parts: WireParts }
 
-export function createWireLayer(endpointPosition: (endpoint: string) => Vector3 | null, routeContext?: WireRouteContext) {
+export function createWireLayer(
+  endpointPosition: (endpoint: string) => Vector3 | null,
+  routeContext?: WireRouteContext,
+  endpointOwner = (endpoint: string) => endpoint.split('.')[0],
+) {
   const group = new Group(), tools = new Group(), records = new Map<string, WireRecord>()
   const terminals = createWireTerminals()
   const layoutCache = createWireLayoutCache()
   const duplicateLayout = createWireLayoutCache()
-  const connections = new Map<string, CircuitConnection>(), incident = new Map<string, Set<string>>(), overrides = new Map<string, WireVisual>(), dirty = new Set<string>()
+  const connections = new Map<string, WireLayerConnection>(), incident = new Map<string, Set<string>>(), overrides = new Map<string, WireVisual>(), dirty = new Set<string>()
   const context: WireRouteContext = routeContext ?? { endpoint: (value: string) => { const position = endpointPosition(value); return position ? { endpoint: value, position } : null }, modulePose: () => null }
   let selected: WireIdentity | null = null, hovered: WireIdentity | null = null, selectedHandle: number | null = null
   let multiSelected: WireIdentity[] = []
@@ -57,7 +62,7 @@ export function createWireLayer(endpointPosition: (endpoint: string) => Vector3 
     const record = records.get(key)
     if (record) { group.remove(record.mesh); terminals.detach(record.mesh); disposeObject(record.mesh); records.delete(key) }
   }
-  const update = (connection: CircuitConnection, route: SolvedWireRoute | null) => {
+  const update = (connection: WireLayerConnection, route: SolvedWireRoute | null) => {
     const key = wireKey(connection), visual = overrides.get(key) ?? readWireVisual(connection)
     if (!route) {
       const previous=records.get(key)
@@ -203,7 +208,7 @@ export function createWireLayer(endpointPosition: (endpoint: string) => Vector3 
       const signature = JSON.stringify([camera.position.toArray(), camera.quaternion.toArray(), camera.fov, camera.zoom, height])
       if (signature !== cameraSignature) { cameraSignature = signature; updateHandles() }
     },
-    sync(next: CircuitConnection[]) {
+    sync(next: readonly WireLayerConnection[]) {
       if (disposed) return
       const keys = new Set(next.map(wireKey))
       for (const key of records.keys()) if (!keys.has(key)) remove(key)
@@ -211,7 +216,7 @@ export function createWireLayer(endpointPosition: (endpoint: string) => Vector3 
       for (const connection of next) {
         const key = wireKey(connection); connections.set(key, connection)
         const visual = readWireVisual(connection)
-        const owners = [connection.source.split('.')[0], connection.destination.split('.')[0], ...(visual.frameModuleId ? [visual.frameModuleId] : []), ...visual.controlPoints.flatMap(p => p.space === 'module' ? [p.moduleId] : [])]
+        const owners = [endpointOwner(connection.source), endpointOwner(connection.destination), ...(visual.frameModuleId ? [visual.frameModuleId] : []), ...visual.controlPoints.flatMap(p => p.space === 'module' ? [p.moduleId] : [])]
         for (const id of owners) { const links = incident.get(id) ?? new Set<string>(); links.add(key); incident.set(id, links) }
       }
       refresh()

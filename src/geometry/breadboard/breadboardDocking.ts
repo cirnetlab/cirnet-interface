@@ -1,11 +1,11 @@
-import type { CircuitModule } from '../../types/circuit'
+import type { ComponentPose } from '../../types/circuit'
 import { BREADBOARD_GEOMETRY as g, getBreadboardGeometrySpec, type BreadboardDockingProfile, type BreadboardGeometrySpec, type ProfilePoint } from './BreadboardGeometrySpec'
 
 interface Bounds { minX: number; maxX: number; minZ: number; maxZ: number }
 interface Triangle { points: ProfilePoint[]; bounds: Bounds }
 interface Frame { position: { x: number; y: number; z: number }; c: number; s: number }
-interface Pose extends Frame { module: CircuitModule; spec: BreadboardGeometrySpec; outline: ProfilePoint[]; triangles: Triangle[] | null; bounds: Bounds }
-const poseCache = new WeakMap<CircuitModule, { signature: string; pose: Pose }>()
+interface Pose extends Frame { module: ComponentPose; spec: BreadboardGeometrySpec; outline: ProfilePoint[]; triangles: Triangle[] | null; bounds: Bounds }
+const poseCache = new WeakMap<ComponentPose, { signature: string; pose: Pose }>()
 const dot = (a: ProfilePoint, b: ProfilePoint) => a.x * b.x + a.z * b.z
 const rotate = (p: ProfilePoint, pose: Frame): ProfilePoint => ({ x: pose.c * p.x + pose.s * p.z, z: -pose.s * p.x + pose.c * p.z })
 const world = (p: ProfilePoint, pose: Frame): ProfilePoint => { const q = rotate(p, pose); return { x: q.x + pose.position.x, z: q.z + pose.position.z } }
@@ -13,7 +13,7 @@ const bounds = (points: readonly ProfilePoint[]): Bounds => ({ minX: Math.min(..
 const boundsOverlap = (a: Bounds, b: Bounds) => a.maxX > b.minX + g.collisionTolerance && b.maxX > a.minX + g.collisionTolerance && a.maxZ > b.minZ + g.collisionTolerance && b.maxZ > a.minZ + g.collisionTolerance
 const projection = (points: readonly ProfilePoint[], axis: ProfilePoint) => { const values = points.map(p => dot(p, axis)); return { min: Math.min(...values), max: Math.max(...values) } }
 
-function pose(module: CircuitModule): Pose | null {
+function pose(module: ComponentPose): Pose | null {
   const spec = getBreadboardGeometrySpec(module.type)
   if (!spec) return null
   const signature = [module.type, module.rotation ?? 0, module.position?.x ?? 0, module.position?.y ?? 0, module.position?.z ?? 0].join('|')
@@ -45,7 +45,7 @@ function overlaps(a: Pose, b: Pose) {
   if (!heightOverlaps(a, b) || !boundsOverlap(a.bounds, b.bounds)) return false
   return triangles(a).some(first => triangles(b).some(second => trianglesOverlap(first, second)))
 }
-export function breadboardBodiesOverlap(a: CircuitModule, b: CircuitModule): boolean {
+export function breadboardBodiesOverlap(a: ComponentPose, b: ComponentPose): boolean {
   const first = pose(a), second = pose(b)
   return !!first && !!second && overlaps(first, second)
 }
@@ -61,13 +61,13 @@ function mating(a: Frame, sideA: BreadboardDockingProfile, b: Frame, sideB: Brea
   const ka = keys(a, sideA), kb = keys(b, sideB)
   return ka.length === kb.length && ka.every(key => kb.some(slot => Math.hypot(key.x - slot.x, key.z - slot.z) <= g.poseTolerance))
 }
-export function isMechanicalBreadboardDock(a: CircuitModule, b: CircuitModule): boolean {
+export function isMechanicalBreadboardDock(a: ComponentPose, b: ComponentPose): boolean {
   const first = pose(a), second = pose(b)
   return !!first && !!second && first.spec.sides.some(sa => second.spec.sides.some(sb => mating(first, sa, second, sb))) && !overlaps(first, second)
 }
 
 // No graph mutation: the caller still commits a world-space pose once per action.
-export function snapBreadboardPosition(point: ProfilePoint, base: ProfilePoint, modules: CircuitModule[], type: string, activeId: string | null | undefined, elevation: number, rotation: number, axis?: 'x' | 'z'): { x: number; y: number; z: number; docked: boolean } {
+export function snapBreadboardPosition(point: ProfilePoint, base: ProfilePoint, modules: ComponentPose[], type: string, activeId: string | null | undefined, elevation: number, rotation: number, axis?: 'x' | 'z'): { x: number; y: number; z: number; docked: boolean } {
   const active = pose({ id: activeId ?? 'PLACE', type, rotation, position: { ...point, y: elevation } })!
   const others = modules.filter(m => m.id !== activeId).map(pose).filter((p): p is Pose => !!p && heightOverlaps(active, p))
   const at = (p: ProfilePoint) => pose({ ...active.module, position: { ...p, y: elevation } })!

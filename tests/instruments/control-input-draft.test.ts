@@ -4,8 +4,8 @@ import {createPinia,setActivePinia} from 'pinia'
 import {nextTick} from 'vue'
 import {useInstrumentStore} from '../../src/stores/lab/instrument'
 import {useStationStore} from '../../src/stores/lab/station'
-import {useCircuitStore} from '../../src/stores/documents/circuit'
-import {useWorkspaceStore} from '../../src/stores/workbench/workspace'
+import {useNativeWorkbench} from '../../src/composables/workbench/useNativeWorkbench'
+import type {DesignEdit,NativeSchematic} from '../../src/components/workbench/execution/nativeDesign'
 import {useAssignmentStore} from '../../src/stores/documents/assignments'
 import {configureApiClient} from '../../src/services/api/client'
 import {stationFixture} from '../helpers/station'
@@ -18,6 +18,19 @@ function type(node:HostNode,value:string){
  if(typeof node.props.onInput==='function')dispatch(node,'onInput',value)
 }
 const flush=async()=>{for(let n=0;n<6;n++)await new Promise(resolve=>setTimeout(resolve,0));await nextTick()}
+
+function supplyDocument() {
+ const workbench=useNativeWorkbench()
+ const initial:NativeSchematic={kind:'schematic',sheets:[{id:'main',name:'Main'}],symbols:[],points:[],wires:[],
+  instances:[{id:'supply',reference:'DC1',component:'CIRNET-DC-SUPPLY',library:'cirnet-standard',revision:'r1',variant:'standard',
+    parameters:[{id:'voltage',value:'0',unit:'volt'}]}],
+  initial_controls:[{instance:'supply',control:'state',value:'0'}]}
+ const requested:DesignEdit[]=[]
+ const apply=(edit:DesignEdit)=>{requested.push(edit)}
+ const show=(drawing=initial,id='drawing')=>workbench.setSchematic(id,drawing,apply)
+ show()
+ return {workbench,initial,requested,show}
+}
 
 test('generator numeric drafts survive acknowledgement rendering without applying output',async()=>{
  const pinia=createPinia();setActivePinia(pinia)
@@ -47,29 +60,22 @@ test('generator numeric drafts survive acknowledgement rendering without applyin
 
 test('supply numeric drafts survive another local property update and commit only on change',async()=>{
  const pinia=createPinia();setActivePinia(pinia)
- const circuit=useCircuitStore(),workspace=useWorkspaceStore(),instrument=useInstrumentStore()
- circuit.createDraft();const id=circuit.placeModule('POWER_SUPPLY',{x:0,y:0,z:0});workspace.selectModule(id)
+ const {initial,requested,show}=supplyDocument(),instrument=useInstrumentStore()
  const view=mountSfc(await loadSfc('components/instruments/PowerSupplyWindow.vue'),pinia)
  try{
-  const voltage=view.find('input','aria-label','Voltage setpoint'),current=view.find('input','aria-label','Current limit')
-  const history=circuit.past.length,instruments=JSON.stringify(instrument.$state)
+  const voltage=view.find('input','aria-label','Voltage setpoint'),current=view.find('input','aria-label','Requested current limit')
+  const instruments=JSON.stringify(instrument.$state)
   type(voltage,'5.5');type(current,'1.25')
-  assert.equal(circuit.graph!.modules[0].properties!.voltage_v,0)
-  assert.equal(circuit.graph!.modules[0].properties!.current_limit_a,0)
-  assert.equal(circuit.past.length,history)
-  circuit.updateModuleProperties(id,{power_on:true});await nextTick()
+  assert.equal(requested.length,0)
+  show({...initial,initial_controls:[{instance:'supply',control:'state',value:'1'}]});await nextTick()
   assert.deepEqual([voltage.props.value,current.props.value],['5.5','1.25'])
-  const beforeCommit=circuit.past.length
   dispatch(voltage,'onChange',voltage.props.value);await nextTick()
-  assert.equal(circuit.graph!.modules[0].properties!.voltage_v,5.5)
-  assert.equal(circuit.past.length,beforeCommit+1)
+  assert.deepEqual(requested,[{kind:'set_component_parameter',instance:'supply',parameter:'voltage',value:'5.5',unit:'volt'}])
   assert.equal(current.props.value,'1.25','Committing voltage must preserve unfinished current text')
   dispatch(current,'onChange',current.props.value);await nextTick()
-  assert.equal(circuit.graph!.modules[0].properties!.current_limit_a,1.25)
-  assert.equal(circuit.past.length,beforeCommit+2)
-  const valid=circuit.snapshot(),validHistory=circuit.past.length
+  assert.deepEqual(requested[1],{kind:'set_requested_current_limit',instance:'supply',ampere:'1.25'})
   dispatch(voltage,'onChange','16');await nextTick()
-  assert.equal(circuit.snapshot(),valid);assert.equal(circuit.past.length,validHistory)
+  assert.equal(requested.length,2)
   assert.ok(view.find('p','role','alert'))
   assert.equal(JSON.stringify(instrument.$state),instruments,'Local supply settings do not bind physical instrument control')
  }finally{view.app.unmount()}
@@ -81,7 +87,7 @@ test('assignment ID text survives background author status and validates only on
  let writes=0
  configureApiClient({fetcher:async(url,options)=>{
   if(options?.method&&options.method!=='GET'){writes++;throw new Error('No assignment write is expected while editing')}
-  return Response.json(String(url).includes('assignment-documents')?{schema_version:'2.0',items:[],next_cursor:null}:[])
+  return Response.json(String(url).includes('assignment-documents')?{schema_version:'3.0',items:[],next_cursor:null}:[])
  }})
  const view=mountSfc(await loadSfc('components/lab/AssignmentWindow.vue'),pinia)
  try{
@@ -99,8 +105,8 @@ test('assignment ID text survives background author status and validates only on
 
 test('generator drafts reset across equal-valued channel, document and principal scopes',async()=>{
  const pinia=createPinia();setActivePinia(pinia)
- const instrument=useInstrumentStore(),station=useStationStore(),circuit=useCircuitStore(),target=stationFixture()
- instrument.setPrincipal('first');circuit.createDraft('First circuit')
+ const instrument=useInstrumentStore(),station=useStationStore(),{show}=supplyDocument(),target=stationFixture()
+ instrument.setPrincipal('first')
  target.capabilities!.instrument_capabilities.generator.channels=2;station.setStations([target])
  const view=mountSfc(await loadSfc('components/instruments/GeneratorWindow.vue'),pinia)
  try{
@@ -109,7 +115,7 @@ test('generator drafts reset across equal-valued channel, document and principal
   assert.equal(String(frequency().props.value),'1000')
   dispatch(view.find('button','aria-label','Select CH1 configuration'),'onClick');await nextTick()
   assert.equal(String(frequency().props.value),'1000','Returning to an unchanged channel must not revive pending text')
-  type(frequency(),'3000');circuit.createDraft('Second circuit');await nextTick()
+  type(frequency(),'3000');show(undefined,'second-drawing');await nextTick()
   assert.equal(String(frequency().props.value),'1000')
   type(frequency(),'4000');instrument.setPrincipal('second');await nextTick()
   assert.equal(String(frequency().props.value),'1000')
@@ -128,32 +134,29 @@ test('generator drafts reset across equal-valued channel, document and principal
 
 test('supply range drafts preserve one-action history, canonical Undo/Redo and scope resets',async()=>{
  const pinia=createPinia();setActivePinia(pinia)
- const circuit=useCircuitStore(),workspace=useWorkspaceStore(),instrument=useInstrumentStore()
- instrument.setPrincipal('first');circuit.createDraft()
- const first=circuit.placeModule('POWER_SUPPLY',{x:0,y:0,z:0}),second=circuit.placeModule('POWER_SUPPLY',{x:4,y:0,z:0})
- workspace.selectModule(first)
+ const {initial,requested,show,workbench}=supplyDocument(),instrument=useInstrumentStore()
+ instrument.setPrincipal('first')
  const view=mountSfc(await loadSfc('components/instruments/PowerSupplyWindow.vue'),pinia)
  try{
-  const voltage=()=>view.find('input','aria-label','Voltage setpoint'),current=()=>view.find('input','aria-label','Current limit'),knob=()=>view.find('input','aria-label','Current knob')
-  const history=circuit.past.length
+  const voltage=()=>view.find('input','aria-label','Voltage setpoint'),current=()=>view.find('input','aria-label','Requested current limit'),knob=()=>view.find('input','aria-label','Current limit knob')
   type(voltage(),'6');type(knob(),'1.75');await nextTick()
-  assert.equal(current().props.value,'1.75');assert.equal(circuit.past.length,history)
-  circuit.updateModuleProperties(first,{power_on:true});await nextTick()
+  assert.equal(current().props.value,'1.75');assert.equal(requested.length,0)
+  show({...initial,initial_controls:[{instance:'supply',control:'state',value:'1'}]});await nextTick()
   assert.equal(knob().props.value,'1.75');assert.equal(voltage().props.value,'6')
-  const beforeCommit=circuit.past.length
   dispatch(knob(),'onChange',knob().props.value);await nextTick()
-  assert.equal(circuit.past.length,beforeCommit+1)
-  assert.equal(circuit.graph!.modules[0].properties!.current_limit_a,1.75)
+  assert.deepEqual(requested,[{kind:'set_requested_current_limit',instance:'supply',ampere:'1.75'}])
+  const saved={...initial,instances:initial.instances!.map(row=>({...row,requested_current_limit_ampere:'1.75'}))}
+  show(saved);await nextTick()
   assert.equal(voltage().props.value,'6')
-  circuit.undo();await nextTick()
+  show(initial);await nextTick()
   assert.equal(String(current().props.value),'0');assert.equal(voltage().props.value,'6')
-  circuit.redo();await nextTick()
+  show(saved);await nextTick()
   assert.equal(String(current().props.value),'1.75');assert.equal(voltage().props.value,'6')
-  workspace.selectModule(second);await nextTick()
+  show({...initial,instances:initial.instances!.map(row=>({...row,id:'other-supply'}))});await nextTick()
   assert.equal(String(voltage().props.value),'0');assert.equal(String(current().props.value),'0')
   type(voltage(),'7');instrument.setPrincipal('second');await nextTick()
   assert.equal(String(voltage().props.value),'0')
-  type(voltage(),'8');circuit.createDraft('Other document');await nextTick()
+  type(voltage(),'8');workbench.setSchematic('other-document',undefined);await nextTick()
   assert.equal(voltage().props.value,'');assert.equal(view.find('fieldset','aria-label','Local supply setpoint controls').props.disabled,true)
  }finally{view.app.unmount()}
 })
@@ -161,9 +164,9 @@ test('supply range drafts preserve one-action history, canonical Undo/Redo and s
 test('assignment ID typing preserves other private fields and resets on role, principal and binding changes',async()=>{
  const pinia=createPinia();setActivePinia(pinia);const author=useAssignmentStore()
  author.setScope('first','INSTRUCTOR');author.newDraft('canonical-id')
- const definition={schema_version:'1.0',assignment_id:'canonical-id',title:'Saved assignment',lab_endpoints:[],assessment_policy:'FUNCTIONAL_ONLY'}
- const document={schema_version:'2.0',assignment_id:'canonical-id',title:'Saved assignment',owner_id:'second',revision:1,published:false,published_revision:null,feedback_policy:'observed_only',created_at:1,updated_at:1,definition}
- configureApiClient({fetcher:async url=>Response.json(String(url).endsWith('/canonical-id')?document:String(url).includes('assignment-documents')?{schema_version:'2.0',items:[],next_cursor:null}:[])})
+ const definition={schema_version:'3.0',assignment_id:'canonical-id',title:'Saved assignment',lab_endpoints:[],assessment_policy:'FUNCTIONAL_ONLY'}
+ const document={schema_version:'3.0',assignment_id:'canonical-id',title:'Saved assignment',owner_id:'second',revision:1,published:false,published_revision:null,feedback_policy:'observed_only',created_at:1,updated_at:1,definition}
+ configureApiClient({fetcher:async url=>Response.json(String(url).endsWith('/canonical-id')?document:String(url).includes('assignment-documents')?{schema_version:'3.0',items:[],next_cursor:null}:[])})
  const view=mountSfc(await loadSfc('components/lab/AssignmentWindow.vue'),pinia)
  try{
   await flush();const id=()=>view.find('input','aria-label','Assignment ID'),endpoint=()=>view.find('input','aria-label','Endpoint target')

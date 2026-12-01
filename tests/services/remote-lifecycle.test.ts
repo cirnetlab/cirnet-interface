@@ -6,7 +6,7 @@ import { useExperimentStore } from '../../src/stores/lab/experiment'
 import { runningExperiment,stationFixture } from '../helpers/station'
 import { deferred } from '../helpers/capture'
 
-const graph={schema_version:'1.0' as const,circuit_id:'local',modules:[],connections:[]}
+const input={station_id:'v1',circuit_document_id:'local',circuit_revision:1}
 const record=(state='CREATED',revision=0)=>({...runningExperiment(),state,state_history:['CREATED',...(state==='CREATED'?[]:[state])],revision,lease_expires_at:state==='RUNNING'?100:null,capture:null})
 
 test('selecting terminal history cannot enable Run or redirect Stop away from the owned execution',async()=>{
@@ -15,7 +15,7 @@ test('selecting terminal history cannot enable Run or redirect Stop away from th
   store.receive(record('RUNNING',4));store.receive({...record('COMPLETE',3),experiment_id:'history'})
   store.activeId='history'
   assert.equal(store.busy,true)
-  assert.equal(await store.run(graph,stationFixture()),false)
+  assert.equal(await store.runVirtualDocument(stationFixture(),input),false)
   await store.stop();assert.deepEqual(calls,['/api/experiments/e1/stop'])
 })
 
@@ -23,13 +23,13 @@ test('Stop during Create retains mutation identity and stops the acknowledged ex
   setActivePinia(createPinia());const store=useExperimentStore(),created=deferred<Response>(),calls:{url:string;key:string|null;signal?:AbortSignal|null}[]=[]
   configureApiClient({fetcher:async(url,options)=>{
     calls.push({url:String(url),key:new Headers(options?.headers).get('Idempotency-Key'),signal:options?.signal})
-    return String(url)==='/api/v2/experiments'?created.promise:Response.json(record('COMPLETE',4))
+    return String(url)==='/api/v3/experiments'?created.promise:Response.json(record('COMPLETE',4))
   }})
-  const pending=store.run(graph,stationFixture());await store.stop()
+  const pending=store.runVirtualDocument(stationFixture(),input);await store.stop()
   assert.equal(calls[0]!.signal?.aborted,false)
   assert.ok(calls[0]!.key)
   created.resolve(Response.json(record(),{status:201}));await pending
-  assert.deepEqual(calls.map(call=>call.url),['/api/v2/experiments','/api/experiments/e1/stop'])
+  assert.deepEqual(calls.map(call=>call.url),['/api/v3/experiments','/api/experiments/e1/stop'])
   assert.ok(calls[1]!.key);assert.equal(store.busy,false)
 })
 
@@ -37,12 +37,12 @@ test('a lost Create acknowledgement is resolved by its operation key without rep
   setActivePinia(createPinia());const store=useExperimentStore(),calls:{url:string;key:string|null}[]=[]
   configureApiClient({fetcher:async(url,options)=>{
     calls.push({url:String(url),key:new Headers(options?.headers).get('Idempotency-Key')})
-    if(String(url)==='/api/v2/experiments')throw new TypeError('acknowledgement lost')
+    if(String(url)==='/api/v3/experiments')throw new TypeError('acknowledgement lost')
     if(String(url).startsWith('/api/operations/'))return Response.json({schema_version:'1.0',operation_key:calls[0]!.key,kind:'create',status:'APPLIED',experiment_id:'e1',error_code:null,revision:1,experiment:record()})
     return Response.json(record('RUNNING',4))
   }})
-  assert.equal(await store.run(graph,stationFixture()),true)
-  assert.equal(calls.filter(call=>call.url==='/api/v2/experiments').length,1)
+  assert.equal(await store.runVirtualDocument(stationFixture(),input),true)
+  assert.equal(calls.filter(call=>call.url==='/api/v3/experiments').length,1)
   assert.ok(calls.some(call=>call.url.startsWith('/api/operations/'+calls[0]!.key)))
   assert.equal(calls.filter(call=>call.url.endsWith('/run')).length,1)
 })
@@ -51,12 +51,12 @@ test('a lost accepted Run acknowledgement is queried and never replays Start',as
   setActivePinia(createPinia());const store=useExperimentStore(),calls:{url:string;key:string|null}[]=[]
   configureApiClient({fetcher:async(url,options)=>{
     calls.push({url:String(url),key:new Headers(options?.headers).get('Idempotency-Key')})
-    if(String(url)==='/api/v2/experiments')return Response.json(record(),{status:201})
+    if(String(url)==='/api/v3/experiments')return Response.json(record(),{status:201})
     if(String(url).endsWith('/run'))throw new TypeError('Run acknowledgement lost')
     const run=calls.find(call=>call.url.endsWith('/run'))!
     return Response.json({schema_version:'1.0',operation_key:run.key,kind:'run',status:'ACCEPTED',experiment_id:'e1',error_code:null,revision:1,experiment:record('RUNNING',4)})
   }})
-  assert.equal(await store.run(graph,stationFixture()),true)
+  assert.equal(await store.runVirtualDocument(stationFixture(),input),true)
   assert.equal(calls.filter(call=>call.url.endsWith('/run')).length,1)
   assert.equal(store.controlledExperimentId,'e1')
 })
@@ -66,15 +66,15 @@ test('unknown Create remains blocked and a later Stop reconciles its identity be
   let visible=false,key:string|null=null
   configureApiClient({fetcher:async(url,options)=>{
     calls.push(String(url))
-    if(String(url)==='/api/v2/experiments'){key=new Headers(options?.headers).get('Idempotency-Key');throw new TypeError('lost')}
+    if(String(url)==='/api/v3/experiments'){key=new Headers(options?.headers).get('Idempotency-Key');throw new TypeError('lost')}
     if(String(url).startsWith('/api/operations/'))return visible?Response.json({schema_version:'1.0',operation_key:key,kind:'create',status:'APPLIED',experiment_id:'e1',error_code:null,revision:1,experiment:record()}):Response.json({code:'NOT_FOUND',message:'not committed'},{status:404})
     return Response.json(record('COMPLETE',6))
   }})
-  assert.equal(await store.run(graph,stationFixture()),false)
+  assert.equal(await store.runVirtualDocument(stationFixture(),input),false)
   assert.equal(store.requestStatus,'unknown');assert.equal(store.pending,false);assert.equal(store.busy,true)
-  assert.equal(await store.run(graph,stationFixture()),false)
+  assert.equal(await store.runVirtualDocument(stationFixture(),input),false)
   visible=true;await store.stop()
-  assert.equal(calls.filter(url=>url==='/api/v2/experiments').length,1)
+  assert.equal(calls.filter(url=>url==='/api/v3/experiments').length,1)
   assert.equal(calls.filter(url=>url.endsWith('/run')).length,0)
   assert.equal(calls.filter(url=>url.endsWith('/stop')).length,1)
   assert.equal(store.busy,false)
@@ -82,9 +82,9 @@ test('unknown Create remains blocked and a later Stop reconciles its identity be
 
 test('an explicit history selection while Create is pending is not overwritten by its acknowledgement',async()=>{
   setActivePinia(createPinia());const store=useExperimentStore(),created=deferred<Response>()
-  configureApiClient({fetcher:async url=>String(url)==='/api/v2/experiments'?created.promise:Response.json(record('RUNNING',4))})
+  configureApiClient({fetcher:async url=>String(url)==='/api/v3/experiments'?created.promise:Response.json(record('RUNNING',4))})
   store.receive({...record('COMPLETE',9),experiment_id:'history'})
-  const pending=store.run(graph,stationFixture());store.selectExperiment('history')
+  const pending=store.runVirtualDocument(stationFixture(),input);store.selectExperiment('history')
   created.resolve(Response.json(record(),{status:201}));assert.equal(await pending,true)
   assert.equal(store.activeId,'history');assert.equal(store.ownedActiveId,'e1');assert.equal(store.controlledExperimentId,'e1')
 })
@@ -101,7 +101,7 @@ test('a reload snapshot restores owned evidence without inventing this tab live 
 test('a stale Run acknowledgement cannot grant live control after a newer terminal lifecycle event',async()=>{
   setActivePinia(createPinia());const store=useExperimentStore(),started=deferred<Response>()
   configureApiClient({fetcher:async url=>String(url).endsWith('/run')?started.promise:Response.json(record(),{status:201})})
-  const pending=store.run(graph,stationFixture());for(let i=0;i<20&&!store.ownedActiveId;i++)await new Promise(resolve=>setTimeout(resolve,0))
+  const pending=store.runVirtualDocument(stationFixture(),input);for(let i=0;i<20&&!store.ownedActiveId;i++)await new Promise(resolve=>setTimeout(resolve,0))
   store.receive(record('COMPLETE',20));started.resolve(Response.json(record('RUNNING',4)));await pending
   assert.equal(store.active?.state,'COMPLETE');assert.equal(store.busy,false);assert.equal(store.controlledExperimentId,null)
 })

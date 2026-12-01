@@ -8,7 +8,7 @@ import { parseCircuitFile } from '../../src/services/files/circuitFile'
 import { shiftedWireCopy } from '../../src/wires/editing/wireClipboard'
 import { solveFeasibleWireRoute } from '../../src/wires/editing/wireFeasibility'
 import { closestSegmentApproach } from '../../src/electrical/mounting/leadPath'
-import { graphWireRouteContext } from '../../src/three/selection/SelectionGhostRoutes'
+import { renderRouteContext } from '../../src/three/selection/SelectionGhostRoutes'
 import { solveWireRoute } from '../../src/wires/routing/wireRouting'
 import { createWireLayoutCache } from '../../src/wires/routing/wireLayout'
 import { renderWireDiameter, WIRE_MIN_BEND_RADIUS } from '../../src/wires/presentation/wireAppearance'
@@ -106,7 +106,7 @@ test('Duplicate snapshots one wire without a graph command; consecutive menu pas
       assert.equal(h.circuit.past.length, step)
     }
     const exported = h.circuit.exportGraph()
-    const context=graphWireRouteContext(()=>h.circuit.graph),inputs=h.circuit.graph!.connections.map(wire=>{const visual=readWireVisual(wire);return{wire,visual,route:solveWireRoute(wire,visual,context)!}}),layouts=createWireLayoutCache().sync(inputs)
+    const context=renderRouteContext(()=>h.circuit.graph?.modules ?? []),inputs=h.circuit.graph!.connections.map(wire=>{const visual=readWireVisual(wire);return{wire,visual,route:solveWireRoute(wire,visual,context)!}}),layouts=createWireLayoutCache().sync(inputs)
     const bodies=inputs.map(input=>{const diameter=renderWireDiameter(input.visual),path=deriveWireParts(layouts.get(wireKey(input.wire))!,diameter).bodyPath;assert.ok(path.bendRadii.every(radius=>radius>=WIRE_MIN_BEND_RADIUS-1e-8));return{diameter,path}})
     for(let a=0;a<bodies.length;a++)for(let b=a+1;b<bodies.length;b++){
       let minimum=Infinity

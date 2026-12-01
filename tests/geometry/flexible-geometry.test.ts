@@ -2,27 +2,40 @@ import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import fixtures from '@cirnet/contracts/fixtures/flexible-mounting-parity.json' with { type: 'json' }
 import {getPartForType,MM_TO_WORLD} from '../../src/data/partCatalog'
-import {resolveFlexibleGeometry,solveFlexibleMount,rotationMatrix,transformPoint,pointDistance,addPoint,scalePoint} from '../../src/electrical/mounting/flexibleGeometry'
+import {resolveFlexibleGeometry,solveFlexibleMount,rotationMatrix,transformPoint,pointDistance,addPoint,scalePoint,flexibleLeadsHitBody,moduleBodyEnvelope,moduleLeadsIntersect} from '../../src/electrical/mounting/flexibleGeometry'
 import {getBreadboardContact} from '../../src/electrical/connectivity/BreadboardTopology'
 import {boardContactMechanics} from '../../src/geometry/breadboard/BreadboardMechanicalProfile'
-import type {CircuitModule} from '../../src/types/circuit'
-import type {CircuitGraph} from '../../src/types/circuit'
-import {validateMountBindings} from '../../src/electrical/mounting/mounting'
+import type {ComponentPose} from '../../src/types/circuit'
 
-const board:CircuitModule={id:'BB',type:'BREADBOARD',position:{x:0,y:0,z:0}}
+const board:ComponentPose={id:'BB',type:'BREADBOARD',position:{x:0,y:0,z:0}}
 
-test('canonical flexible fixtures have the same accept/reject result in the Web geometry resolver',()=>{
+test('individual flexible fixture poses are accepted or rejected by the geometry resolver',()=>{
  for(const fixture of fixtures.cases){
-  const module=fixture.graph.modules.find(m=>'mount' in m)!,part=getPartForType(module.type,(module as CircuitModule).mount)!,support=fixture.graph.modules.find(m=>m.id===module.mount!.boardId)!
-  const run=()=>('scope' in fixture&&fixture.scope==='graph')?validateMountBindings(fixture.graph as CircuitGraph):resolveFlexibleGeometry(module as CircuitModule,part,support as CircuitModule)
-  if(fixture.valid)assert.doesNotThrow(run,fixture.id);else assert.throws(run,fixture.id)
+  if('scope' in fixture) continue
+  const components=fixture.graph.modules as ComponentPose[]
+  const component=components.find(item=>item.mount)!
+  const part=getPartForType(component.type,component.mount)!
+  const support=components.find(item=>item.id===component.mount!.boardId)
+  if(!support){assert.equal(fixture.valid,false,fixture.id);continue}
+  const resolve=()=>resolveFlexibleGeometry(component,part,support)
+  if(fixture.valid)assert.doesNotThrow(resolve,fixture.id);else assert.throws(resolve,fixture.id)
+ }
+})
+
+test('a flexible lead collides only with obstacles that cross its clearance boundary',()=>{
+ for(const fixture of fixtures.cases.filter(item=>item.id.startsWith('lead-'))){
+  const components=fixture.graph.modules as ComponentPose[]
+  const [,mounted,obstacle]=components
+  const body=moduleBodyEnvelope(obstacle,components)
+  assert.ok(body,fixture.id)
+  assert.equal(flexibleLeadsHitBody(mounted,components,body),!fixture.valid,fixture.id)
  }
 })
 
 test('version two parity fixtures retain numeric curved lengths and per-bend radii',()=>{
  for(const fixture of fixtures.cases){
   if(!('expectedGeometry' in fixture))continue
-  const module=fixture.graph.modules.find(m=>'mount' in m)! as CircuitModule,part=getPartForType(module.type,module.mount)!,support=fixture.graph.modules.find(m=>m.id===module.mount!.boardId)! as CircuitModule
+  const module=fixture.graph.modules.find(m=>'mount' in m)! as ComponentPose,part=getPartForType(module.type,module.mount)!,support=fixture.graph.modules.find(m=>m.id===module.mount!.boardId)! as ComponentPose
   const geometry=resolveFlexibleGeometry(module,part,support)
   for(const expected of fixture.expectedGeometry!){const lead=geometry.leads.find(l=>l.pinId===expected.pinId)!
    assert.ok(Math.abs(lead.path.length/MM_TO_WORLD-expected.lengthMm)<1e-10,fixture.id)
@@ -80,7 +93,8 @@ test('all authored flexible families support bounded short and long spans and re
    assert.equal(solution.valid,true,`${type} / ${column}: ${solution.reason}`)
    assert.deepEqual(solution.mount!.contacts.map(c=>c.pinId),getPartForType(type)!.package.pins.map(p=>p.id))
    poses.push(solution.mount!.bodyPose.rotation.z)
-   validateMountBindings({schema_version:'1.2',circuit_id:'family-parity',modules:[board,{id:'P',type,mount:solution.mount!}],connections:[]})
+   const part=getPartForType(type,solution.mount)!
+   assert.deepEqual(resolveFlexibleGeometry({id:'P',type,mount:solution.mount!},part,board),solution.geometry)
   }
   if(type.includes('RESISTOR')||type.includes('DIODE'))assert.ok(new Set(poses).size>1,`${type} must adapt its rigid body pose to the requested span`)
   else assert.deepEqual(poses,[0,0,0],`${type} remains upright`)
@@ -149,10 +163,11 @@ test('compact resistor three-pitch horizontal leads are symmetric with real exit
 })
 
 test('new automatic geometry treats another component lead as an obstacle before commit',()=>{
- const fixture=fixtures.cases.find(c=>c.id==='automatic-v2-invalid-component-lead')!,graph=structuredClone(fixture.graph) as CircuitGraph
- const support=graph.modules[0]!,first=graph.modules[1]!,second=graph.modules[2]!
+ const fixture=fixtures.cases.find(c=>c.id==='automatic-v2-invalid-component-lead')!
+ const components=fixture.graph.modules as ComponentPose[]
+ const [support,first,second]=components
  for(const module of [first,second])assert.doesNotThrow(()=>resolveFlexibleGeometry(module,getPartForType(module.type,module.mount)!,support))
- assert.throws(()=>validateMountBindings(graph),/another component lead/)
+ assert.equal(moduleLeadsIntersect(first,second,components),true)
  const candidate=solveFlexibleMount(second.type,support.id,second.mount!.contacts[0]!.contactId,second.mount!.contacts[1]!.contactId,[support,first])
  assert.equal(candidate.valid,false);assert.match(candidate.reason,/leads.*intersect/)
 })
@@ -160,6 +175,11 @@ test('new automatic geometry treats another component lead as an obstacle before
 test('preview rejects or reroutes an existing flexible lead crossing the new body before reporting validity',()=>{
  const resistor=solveFlexibleMount('GENERIC_RESISTOR','BB','terminal:A:10','terminal:A:18',[board]).mount!
  const modules=[board,{id:'R',type:'GENERIC_RESISTOR',mount:resistor}],led=solveFlexibleMount('GENERIC_LED','BB','terminal:A:07','terminal:A:11',modules)
- if(led.valid)assert.doesNotThrow(()=>validateMountBindings({schema_version:'1.2',circuit_id:'symmetric-collision',modules:[...modules,{id:'LED',type:'GENERIC_LED',mount:led.mount!}],connections:[]}))
- else assert.match(led.reason,/intersect|overlap|length|bend|body/i)
+ if(!led.valid){assert.match(led.reason,/intersect|overlap|length|bend|body/i);return}
+ const candidate={id:'LED',type:'GENERIC_LED',mount:led.mount!}
+ const scene=[...modules,candidate],body=moduleBodyEnvelope(candidate,scene),resistorBody=moduleBodyEnvelope(modules[1],scene)
+ assert.ok(body&&resistorBody)
+ assert.equal(flexibleLeadsHitBody(modules[1],scene,body),false)
+ assert.equal(flexibleLeadsHitBody(candidate,scene,resistorBody),false)
+ assert.equal(moduleLeadsIntersect(candidate,modules[1],scene),false)
 })

@@ -12,7 +12,7 @@ import { solveFeasibleWireRoute } from '../../src/wires/editing/wireFeasibility'
 import { buildWireGeometry, wireGeometryEnvelope } from '../../src/three/wires/WireGeometry'
 import { deriveWireParts } from '../../src/three/wires/WireTerminals'
 import { assertHealthyWireGeometry } from '../helpers/wireGeometryAssertions'
-import type { CircuitModule } from '../../src/types/circuit'
+import type { ComponentPose } from '../../src/types/circuit'
 
 test('new wire preset is 1.50/0.62 mm and old explicit appearance remains intact',()=>{
   const fresh=defaultWireVisual();assert.equal(fresh.thickness,1.5*mm)
@@ -45,7 +45,7 @@ test('one analytic line/arc centerline has C1 joins, full sections and radius at
 
 test('automatic adjacent-hole wires allocate valid bends with fixed canonical endpoints and true buried tips on yawed boards',()=>{
   for(const type of ['BREADBOARD','BREADBOARD_630','BREADBOARD_100']){
-    const board:CircuitModule={id:'BB',type,position:{x:3,y:.4,z:-2},rotation:37}
+    const board:ComponentPose={id:'BB',type,position:{x:3,y:.4,z:-2},rotation:37}
     const contacts=type==='BREADBOARD_100'?['rail:positive:01','rail:positive:02']:['terminal:A:01','terminal:A:02']
     const context:WireRouteContext={modulePose:()=>board,endpoint:endpoint=>{
       const contact=getBreadboardContact(type,endpoint.split('.contact:')[1]);if(!contact)return null

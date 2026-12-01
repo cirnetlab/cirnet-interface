@@ -1,12 +1,12 @@
 import { BoxGeometry, CylinderGeometry, Group, LatheGeometry, Mesh, MeshStandardMaterial, PlaneGeometry, Raycaster, Vector2, Vector3, type BufferGeometry } from 'three'
 import { MM_TO_WORLD as mm, type PartDefinition } from '../../data/partCatalog'
-import type { CircuitModule } from '../../types/circuit'
+import type { ComponentAppearance } from '../scene/SceneContent'
 import { createCeramicMaterial, createDiodeMaterial, createElectrolyticSleeveMaterial, createLedLensMaterial, createResistorMaterial, createZenerGlassMaterial } from './PackageMaterials'
 import { createPackageMarking } from './PackageMarking'
 import { axialContourBandGeometry, sealedAxialGeometry, sealedAxialProfile, sealedCeramicGeometry, sealedElectrolyticGeometry, sealedElectrolyticProfile, sealedLedShellGeometry } from './SealedPackageShapes'
 
 /** Opt-in catalog solids. Historical descriptors keep the original factory path. */
-export function addSealedDiscreteModel(group: Group, module: CircuitModule, part: PartDefinition): boolean {
+export function addSealedDiscreteModel(group: Group, module: ComponentAppearance, part: PartDefinition): boolean {
   const pkg = part.package, shape = pkg.shape
   if (!shape || !['resistor', 'diode', 'zener', 'ceramic', 'electrolytic', 'led'].includes(shape.family)) return false
   const [w, h, d] = [pkg.bodyMm.x * mm, pkg.bodyMm.y * mm, pkg.bodyMm.z * mm]

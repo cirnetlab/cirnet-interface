@@ -1,165 +1,182 @@
-import { beforeEach, test } from 'node:test'
+import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { createPinia, setActivePinia } from 'pinia'
-import { parseCircuitFile } from '../../src/services/files/circuitFile'
-import { useCircuitStore } from '../../src/stores/documents/circuit'
-import { solveMounting, validateMountBindings } from '../../src/electrical/mounting/mounting'
+import type { ComponentPose } from '../../src/types/circuit'
+import type { NativeAssembly, NativeBoardChoice } from '../../src/components/workbench/execution/nativeDesign'
+import { solveMounting } from '../../src/electrical/mounting/mounting'
 import { moduleLocalToWorld, moduleWorldPose } from '../../src/electrical/mounting/modulePose'
-import { resolveElectricalNets } from '../../src/electrical/connectivity/nets'
-import type { CircuitModule, CircuitGraph } from '@cirnet/contracts/dto'
+import { nativeRigidMount, nativeRigidPlacementGeometry } from '../../src/electrical/mounting/nativeAssemblyGeometry'
 import { getPartForType, historicalPartCatalog, physicalDescriptorForPart, MM_TO_WORLD } from '../../src/data/partCatalog'
-import { getBreadboardContact } from '../../src/electrical/connectivity/BreadboardTopology'
+import { getBreadboardContact, getBreadboardTopology } from '../../src/electrical/connectivity/BreadboardTopology'
 import parity from '@cirnet/contracts/fixtures/physical-mounting-parity.json' with { type: 'json' }
 import { createSceneManager } from '../../src/three/scene/SceneManager'
 import { endpointLeadPosition } from '../../src/wires/routing/wireRouting'
 import { defaultWireVisual } from '../../src/wires/presentation/wireVisual'
 
-beforeEach(() => setActivePinia(createPinia()))
-test('file import refuses unvalidated mounting data on legacy or unknown parts', () => {
-  const raw = { schema_version: '1.0', circuit_id: 'forged', modules: [{ id: 'L', type: 'LED', mount: { version: 1, boardId: 'missing' } }], connections: [] }
-  assert.throws(() => parseCircuitFile(JSON.stringify(raw)), /mount|schema|physical/i)
-})
-test('file import refuses physical components without schema 1.1', () => {
-  const raw = { schema_version: '1.0', circuit_id: 'legacy', modules: [{ id: 'U', type: 'SN74HC08N' }], connections: [] }
-  assert.throws(() => parseCircuitFile(JSON.stringify(raw)), /1.1|physical/i)
-})
-const board = (): CircuitModule => ({ id: 'BB', type: 'BREADBOARD', position: { x: 3, y: .2, z: -2 }, rotation: 37 })
-function mounted(): CircuitGraph {
-  const b = board(), target = moduleLocalToWorld({ x: -.52, y: .309, z: 0 }, b)
-  const solution = solveMounting('SN74HC08N', target, 37, [b])!
-  assert.equal(solution.valid, true, solution.reason)
-  return { schema_version: '1.1', circuit_id: 'mount', modules: [b, { id: 'U', type: 'SN74HC08N', mount: solution.mount }], connections: [] }
+type Placement = NativeAssembly['placements'][number]
+const board = (): ComponentPose => ({ id: 'BB', type: 'BREADBOARD', position: { x: 3, y: .2, z: -2 }, rotation: 37 })
+const nativeId = (contact: string) => contact.replaceAll('_', '_u').replaceAll(':', '_c')
+const catalog = getBreadboardTopology('BREADBOARD')!
+const contacts = Object.fromEntries(catalog.contacts.map(row => [nativeId(row.contactId), row.contactId]))
+const definition: NativeBoardChoice = {
+  library: 'parts', board: catalog.id, revision: 'r1', contacts: Object.keys(contacts), catalog_contacts: contacts,
 }
+const nativeBoard: Placement = {
+  id: 'BB', name: 'Breadboard', position: [20, 10, -30], movable: true,
+  board: { id: catalog.id, revision: 'r1', library: 'parts' },
+  local_pose: { translation_mm: [20, 10, -30], rotation_xyzw: [0, Math.SQRT1_2, 0, Math.SQRT1_2], scale: [1, 1, 1] },
+  transform: [0, 0, 1, 0, 1, 0, -1, 0, 0],
+}
+
+function mounted() {
+  const support = board(), target = moduleLocalToWorld({ x: -.52, y: .309, z: 0 }, support)
+  const solution = solveMounting('SN74HC08N', target, 37, [support])!
+  assert.equal(solution.valid, true, solution.reason)
+  const part = { id: 'U', type: 'SN74HC08N', mount: solution.mount }
+  return { support, part, scene: [support, part] }
+}
+
 test('DIP14 rigid footprint fits all holes across the gap on a translated rotated board', () => {
-  const g = mounted(), u = g.modules[1], b = g.modules[0]
-  assert.equal(u.mount!.contacts.length, 14)
-  const world = moduleWorldPose(u, g.modules)
-  for (const pin of getPartForType(u.type)!.package.pins) {
-    const contact = getBreadboardContact(b.type, u.mount!.contacts.find(c => c.pinId === pin.id)!.contactId)!
+  const { support, part, scene } = mounted()
+  const world = moduleWorldPose(part, scene)
+  const pins = getPartForType(part.type)!.package.pins
+  assert.equal(part.mount.contacts.length, 14)
+  for (const pin of pins) {
+    const contact = getBreadboardContact(support.type, part.mount.contacts.find(binding => binding.pinId === pin.id)!.contactId)!
     const actual = moduleLocalToWorld({ x: pin.positionMm.x * MM_TO_WORLD, y: 0, z: pin.positionMm.z * MM_TO_WORLD }, world)
-    const expected = moduleLocalToWorld({ x: contact.localPosition[0], y: contact.localPosition[1], z: contact.localPosition[2] }, b)
+    const expected = moduleLocalToWorld({ x: contact.localPosition[0], y: contact.localPosition[1], z: contact.localPosition[2] }, support)
     assert.ok(Math.hypot(actual.x - expected.x, actual.y - expected.y, actual.z - expected.z) < 1e-8)
   }
-  assert.equal(u.position, undefined)
-  assert.ok(u.mount!.contacts.some(c => c.contactId.startsWith('terminal:E:')))
-  assert.ok(u.mount!.contacts.some(c => c.contactId.startsWith('terminal:F:')))
-  assert.equal(solveMounting(u.type, world.position as { x: number; y: number; z: number }, 127, [b])!.valid, false)
+  assert.ok(part.mount.contacts.some(binding => binding.contactId.startsWith('terminal:E:')))
+  assert.ok(part.mount.contacts.some(binding => binding.contactId.startsWith('terminal:F:')))
+  assert.equal(solveMounting(part.type, world.position as { x: number; y: number; z: number }, 127, [support])!.valid, false)
 })
-test('mounting adds electrical bonds through a free strip hole without adding visible jumpers', () => {
-  const g = mounted(), binding = g.modules[1].mount!.contacts[0]
-  const [, row, column] = binding.contactId.split(':')
-  const freeRow = row === 'F' ? 'J' : 'A'
-  g.modules.push({ id: 'R', type: 'RESISTOR_AXIAL' })
-  g.connections = [{ source: `BB.contact:terminal:${freeRow}:${column}`, destination: 'R.A' }]
-  const nets = resolveElectricalNets(g).endpointNetIds
-  assert.equal(nets['U.1'], nets['R.A'])
-  assert.notEqual(nets['R.A'], nets['R.B'])
-  assert.notEqual(nets['U.1'], nets['U.14'])
-  assert.equal(g.connections.length, 1)
+
+test('the native rigid solver uses the exact DIP terminal order and rejects an invalid orientation or anchor', () => {
+  const physical = getPartForType('SN74HC08N')!
+  const fitted = nativeRigidMount(physical, nativeBoard, definition, 'terminal_cF_c25', 0)
+  const reversed = nativeRigidMount(physical, nativeBoard, definition, 'terminal_cE_c31', 2)
+  const pins = physical.package.pins.map(pin => pin.id)
+  assert.deepEqual(fitted.contacts.map(binding => binding.terminal), pins)
+  assert.deepEqual(reversed.contacts.map(binding => binding.terminal), pins)
+  assert.equal(fitted.contacts.length, 14)
+  assert.equal(new Set(fitted.contacts.map(binding => binding.contact)).size, 14)
+  const forward = fitted.contacts.map(binding => binding.contact)
+  // A physical half turn exchanges the paired rows, maintaining clockwise pin order.
+  assert.deepEqual(reversed.contacts.map(binding => binding.contact), [...forward.slice(7), ...forward.slice(0, 7)])
+  assert.throws(() => nativeRigidMount(physical, nativeBoard, definition, 'terminal_cF_c25', 1), /bridge the center gap/)
+  assert.throws(() => nativeRigidMount(physical, nativeBoard, definition, 'terminal_cA_c25', 0), /bridge the center gap/)
+  assert.throws(() => nativeRigidMount(physical, nativeBoard, definition, 'missing', 0), /supported rigid footprint/)
 })
-test('forged geometry, stale revisions, duplicate pins and occupied holes fail validation', () => {
-  for (const mutate of [
-    (g: CircuitGraph) => { g.modules[1].mount!.packageRevision++ },
-    (g: CircuitGraph) => { g.modules[1].mount!.pose.position.x += .01 },
-    (g: CircuitGraph) => { g.modules[1].mount!.contacts[0].contactId = 'terminal:A:01' },
-    (g: CircuitGraph) => { g.modules[1].mount!.contacts[1].pinId = '1' },
-    (g: CircuitGraph) => { g.modules.push({ ...structuredClone(g.modules[1]), id: 'U2' }) },
-    (g: CircuitGraph) => { g.modules[1].position = { x: 0 } },
-  ]) { const g = mounted(); mutate(g); assert.throws(() => validateMountBindings(g), /mount|pose|occupied|binding|revision|footprint/i) }
+
+test('native placement geometry rejects a missing board or missing terminal in a mounted part', () => {
+  const part = getPartForType('SN74HC08N')!
+  const placement: Placement = {
+    id: 'U', name: 'DIP14', position: [0, 0, 0], movable: false,
+    local_pose: { translation_mm: [0, 0, 0], rotation_xyzw: [0, 0, 0, 1], scale: [1, 1, 1] },
+    mount: { board: nativeBoard.id, mode: 'rigid', contacts: [] },
+  }
+  assert.throws(() => nativeRigidPlacementGeometry(part, placement), /exact mounting board/)
+  assert.throws(() => nativeRigidPlacementGeometry(part, placement, nativeBoard), /terminal has no exact board contact/)
 })
-test('board moves, detach, delete and undo redo change pose and bonds atomically', () => {
-  const store = useCircuitStore(); store.importGraph(mounted()); store.past = []
-  const before = moduleWorldPose(store.graph!.modules[1], store.graph!.modules)
-  store.moveModule('BB', { x: 5, y: .2, z: -1 })
-  assert.equal(store.past.length, 1)
-  const after = moduleWorldPose(store.graph!.modules[1], store.graph!.modules)
-  assert.ok(Math.abs(after.position!.x! - before.position!.x! - 2) < 1e-9)
-  store.rotateModule('BB', 90); assert.equal(store.graph!.modules[1].position, undefined)
-  const mountedNets = resolveElectricalNets(store.graph!).endpointNetIds
-  store.detachModule('U'); assert.equal(store.graph!.modules[1].mount, undefined)
-  assert.notEqual(resolveElectricalNets(store.graph!).endpointNetIds['U.1'], mountedNets['U.1'])
-  store.undo(); assert.ok(store.graph!.modules[1].mount)
-  store.removeModule('BB'); assert.equal(store.graph!.modules[0].mount, undefined)
-  assert.ok(store.graph!.modules[0].position)
-  store.undo(); assert.equal(store.graph!.modules.length, 2); validateMountBindings(store.graph!)
-  store.redo(); assert.equal(store.graph!.modules.length, 1)
+
+test('a stale rigid package revision cannot silently snap using another footprint', () => {
+  const { support, part } = mounted()
+  const world = moduleWorldPose(part, [support, part])
+  const pose = world.position as { x: number; y: number; z: number }
+  assert.equal(solveMounting(part.type, pose, 37, [support], part.id, { ...part.mount, packageRevision: 99 }), null)
 })
-test('physical save/open retains exact mounting while legacy roundtrip remains schema 1.0', () => {
-  const g = mounted(); assert.deepEqual(parseCircuitFile(JSON.stringify(g)), g)
-  const legacy: CircuitGraph = { schema_version: '1.0', circuit_id: 'old', modules: [{ id: 'L', type: 'LED', properties: { foo: 1 } }], connections: [] }
-  assert.deepEqual(parseCircuitFile(JSON.stringify(legacy)), legacy)
+
+test('a mounting strip electrically groups its free hole with the mounted terminal but not the opposite strip', () => {
+  const { support, part } = mounted()
+  const selected = part.mount.contacts.find(binding => binding.pinId === '1')!
+  const opposite = part.mount.contacts.find(binding => binding.pinId === '14')!
+  const contacted = getBreadboardContact(support.type, selected.contactId)!
+  const [, row, column] = selected.contactId.split(':')
+  const free = getBreadboardContact(support.type, `terminal:${row === 'F' ? 'J' : 'A'}:${column}`)!
+  assert.notEqual(contacted.contactId, free.contactId)
+  assert.equal(contacted.nodeId, free.nodeId)
+  assert.notEqual(contacted.nodeId, getBreadboardContact(support.type, opposite.contactId)!.nodeId)
 })
-test('shared TS/Python fixture has identical mount, switch and jumper connectivity', () => {
-  const graph = parity.graph as CircuitGraph
-  const groups = resolveElectricalNets(graph).nets.map(n => n.endpoints).sort((a,b) => JSON.stringify(a).localeCompare(JSON.stringify(b)))
-  assert.deepEqual(groups, parity.expectedGroups)
-  assert.deepEqual(parseCircuitFile(JSON.stringify(graph)), graph)
+
+test('shared mounting fixture pins retain their exact contact nodes across direct and same-strip jumper endpoints', () => {
+  const input = parity.graph.modules as ComponentPose[]
+  const chip = input.find(component => component.id === 'U')!, support = input.find(component => component.id === 'BB')!
+  for (const binding of chip.mount!.contacts) {
+    const group = parity.expectedGroups.find(endpoints => endpoints.includes(`U.${binding.pinId}`))!
+    assert.ok(group.includes(`BB.contact:${binding.contactId}`))
+    const node = getBreadboardContact(support.type, binding.contactId)!.nodeId
+    for (const endpoint of group.filter(value => value.startsWith('BB.contact:'))) {
+      assert.equal(getBreadboardContact(support.type, endpoint.slice('BB.contact:'.length))!.nodeId, node)
+    }
+  }
 })
+
 test('mounted pin jumpers inherit their board support and rise above the deck', () => {
-  const graph = mounted(), manager = createSceneManager({ renderer: { setSize() {}, render() {}, dispose() {} }, requestFrame: () => 1, cancelFrame() {} })
+  const { support, scene } = mounted()
+  const manager = createSceneManager({ renderer: { setSize() {}, render() {}, dispose() {} }, requestFrame: () => 1, cancelFrame() {} })
   try {
-    manager.syncGraph(graph)
+    manager.syncScene(scene, [{ source: 'U.1', destination: 'U.14' }])
     const endpoint = manager.wireContext.endpoint('U.1')!
     assert.equal(endpoint.contactModuleId, 'BB')
     const lead = endpointLeadPosition(endpoint, defaultWireVisual(), manager.wireContext)
-    assert.ok(lead.y > graph.modules[0].position!.y! + .33)
+    assert.ok(lead.y > support.position!.y! + .33)
   } finally { manager.dispose() }
 })
-test('component rotation and removal off-board atomically replace mount bonds and one history entry', () => {
-  const store = useCircuitStore(); store.importGraph(mounted()); store.past = []
-  store.rotateModule('U', 180)
-  assert.equal(store.past.length, 1); validateMountBindings(store.graph!)
-  const snapshot = store.snapshot()
-  assert.throws(() => store.rotateModule('U', 90), /gap|aligned|fit/)
-  assert.equal(store.snapshot(), snapshot); assert.equal(store.past.length, 1)
-  store.moveModule('U', { x: 20, y: 0, z: 20 })
-  assert.equal(store.graph!.modules[1].mount, undefined); assert.equal(store.past.length, 2)
-  store.undo(); assert.ok(store.graph!.modules[1].mount); validateMountBindings(store.graph!)
-  store.redo(); assert.equal(store.graph!.modules[1].mount, undefined)
+
+test('a board transform moves the mounted footprint without changing the exact pin bonds', () => {
+  const { support, part, scene } = mounted()
+  const before = moduleWorldPose(part, scene), bonds = structuredClone(part.mount.contacts)
+  const moved = { ...support, position: { x: 5, y: .2, z: -1 } }
+  const after = moduleWorldPose(part, [moved, part])
+  assert.ok(Math.abs(after.position!.x! - before.position!.x! - 2) < 1e-9)
+  assert.ok(Math.abs(after.position!.z! - before.position!.z! - 1) < 1e-9)
+  const turned = moduleWorldPose(part, [{ ...moved, rotation: 90 }, part])
+  assert.equal(turned.rotation, 90)
+  assert.deepEqual(part.mount.contacts, bonds)
+  assert.equal(Object.hasOwn(part, 'position'), false)
 })
+
+test.todo('Browser verification of release_mount preserves the part world pose, removes bonded contacts, and restores both through Undo/Redo')
+test.todo('Browser verification of off-board drag commits a single detach and a rejected rigid rotation leaves the prior revision untouched')
+
 test('occupancy belongs to each hole while separate holes on one strip remain available', () => {
-  const b: CircuitModule = { id: 'BB', type: 'BREADBOARD' }, modules = [b]
+  const support: ComponentPose = { id: 'BB', type: 'BREADBOARD' }, scene = [support]
   for (const [id, z] of [['R1', -.715], ['R2', -.195]] as const) {
-    const candidate = solveMounting('RESISTOR_AXIAL', { x: 0, y: .309, z }, 0, modules, id)!
+    const candidate = solveMounting('RESISTOR_AXIAL', { x: 0, y: .309, z }, 0, scene, id)!
     assert.equal(candidate.valid, true, candidate.reason)
-    modules.push({ id, type: 'RESISTOR_AXIAL', mount: candidate.mount })
+    scene.push({ id, type: 'RESISTOR_AXIAL', mount: candidate.mount })
   }
-  const g: CircuitGraph = { schema_version: '1.1', circuit_id: 'holes', modules, connections: [] }
-  validateMountBindings(g)
-  const ids = resolveElectricalNets(g).endpointNetIds
-  assert.equal(ids['R1.A'], ids['R2.A']); assert.notEqual(ids['R1.A'], ids['R1.B'])
+  const [first, second] = scene.slice(1).map(component => component.mount!.contacts.map(binding => getBreadboardContact(support.type, binding.contactId)!))
+  assert.notEqual(first[0].contactId, second[0].contactId)
+  assert.equal(first[0].nodeId, second[0].nodeId)
+  assert.notEqual(first[0].nodeId, first[1].nodeId)
 })
+
 test('half-turn mounting around the zero coordinate does not shift a legal footprint', () => {
-  const b: CircuitModule = { id: 'BB', type: 'BREADBOARD' }
-  const result = solveMounting('SN74HC08N', { x: 0, y: .309, z: 0 }, 180, [b])!
+  const support: ComponentPose = { id: 'BB', type: 'BREADBOARD' }
+  const result = solveMounting('SN74HC08N', { x: 0, y: .309, z: 0 }, 180, [support])!
   assert.equal(result.valid, true, result.reason)
   assert.ok(Math.abs(result.position.x) < 1e-8, `unexpected footprint shift ${result.position.x}`)
   assert.ok(Math.abs(result.position.z) < 1e-8)
 })
 
 test('moving and yawing a pinned revision one generic rigid part preserves its package and contact spacing', () => {
-  const b: CircuitModule = { id: 'BB', type: 'BREADBOARD' }
-  const historical=historicalPartCatalog.filter(part=>part.editorType==='GENERIC_RESISTOR').sort((a,b)=>a.revision-b.revision)[0]!
-  const legacy = solveMounting('GENERIC_RESISTOR', { x: -1.3, y: .309, z: -.715 }, 0, [b], 'R',physicalDescriptorForPart(historical))!
-  assert.equal(legacy.valid, true, legacy.reason)
-  const original = structuredClone(legacy.mount)
-  const store = useCircuitStore()
-  store.importGraph({ schema_version: '1.1', circuit_id: 'legacy-rigid', modules: [b, { id: 'R', type: 'GENERIC_RESISTOR', mount: legacy.mount }], connections: [] })
-  store.past = []
-  const identity = (mount: typeof original) => [mount.partId, mount.partRevision, mount.packageId, mount.packageRevision]
-  const span = () => {
-    const mount = store.graph!.modules[1]!.mount!
-    const points = mount.contacts.map(binding => getBreadboardContact(b.type, binding.contactId)!.localPosition)
-    return Math.hypot(...points[0]!.map((value, i) => value - points[1]![i]!)) / MM_TO_WORLD
+  const support: ComponentPose = { id: 'BB', type: 'BREADBOARD' }, type = 'GENERIC_RESISTOR'
+  const historical = historicalPartCatalog.filter(part => part.editorType === type).sort((a, b) => a.revision - b.revision)[0]!
+  const initial = solveMounting(type, { x: -1.3, y: .309, z: -.715 }, 0, [support], 'R', physicalDescriptorForPart(historical))!
+  assert.equal(initial.valid, true, initial.reason)
+  const scene = [support, { id: 'R', type, mount: initial.mount }]
+  const target = { ...initial.position, x: initial.position.x + .26 }
+  const originalMount = structuredClone(initial.mount)
+  for (const yaw of [0, 180]) {
+    const result = solveMounting(type, target, yaw, scene, 'R')!
+    assert.equal(result.valid, true, result.reason)
+    for (const key of ['partId', 'partRevision', 'packageId', 'packageRevision'] as const) {
+      assert.equal(result.mount[key], initial.mount[key])
+    }
+    const points = result.mount.contacts.map(binding => getBreadboardContact(support.type, binding.contactId)!.localPosition)
+    assert.ok(Math.abs(Math.hypot(...points[0]!.map((value, index) => value - points[1]![index]!)) / MM_TO_WORLD - 10.16) < 1e-8)
+    assert.equal(getPartForType(type, result.mount)!.package.bodyMm.x, 6.5)
   }
-  store.moveModule('R', { ...legacy.position, x: legacy.position.x + .26 })
-  assert.deepEqual(identity(store.graph!.modules[1]!.mount as typeof original), identity(original))
-  assert.ok(Math.abs(span() - 10.16) < 1e-8)
-  store.rotateModule('R', 180)
-  assert.deepEqual(identity(store.graph!.modules[1]!.mount as typeof original), identity(original))
-  assert.ok(Math.abs(span() - 10.16) < 1e-8)
-  assert.equal(getPartForType('GENERIC_RESISTOR', store.graph!.modules[1]!.mount)!.package.bodyMm.x, 6.5)
-  assert.equal(store.past.length, 2)
-  validateMountBindings(store.graph!)
-  assert.deepEqual(parseCircuitFile(JSON.stringify(store.graph)), JSON.parse(JSON.stringify(store.graph)))
+  assert.deepEqual(initial.mount, originalMount)
 })

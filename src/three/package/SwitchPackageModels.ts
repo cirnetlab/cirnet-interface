@@ -1,7 +1,7 @@
 import { Group, LatheGeometry, MeshStandardMaterial, Vector2, Vector3, type BufferGeometry } from 'three'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import { MM_TO_WORLD as mm, type PartDefinition } from '../../data/partCatalog'
-import type { CircuitModule } from '../../types/circuit'
+import type { ComponentAppearance } from '../scene/SceneContent'
 import { createPackageMarking } from './PackageMarking'
 import { packageBuilderTools } from './PackageBuilderTools'
 import { contactPanelGeometry, recessedPackageBox } from './ContactPackageGeometry'
@@ -34,7 +34,7 @@ function tactileButton(radius:number,height:number) {
 
 /** New versioned contact packages share this builder in viewport, thumbnail and
  * preview. Historical descriptors retain the earlier factory branch. */
-export function addSwitchPackageModel(group: Group, module: CircuitModule, part: PartDefinition): boolean {
+export function addSwitchPackageModel(group: Group, module: ComponentAppearance, part: PartDefinition): boolean {
   const pkg = part.package, shape = pkg.shape
   if (!shape || !['tactile', 'slide-switch', 'dip-switch'].includes(shape.family)) return false
   const { mesh, box } = packageBuilderTools(group), bottom = pkg.standoffMm * mm

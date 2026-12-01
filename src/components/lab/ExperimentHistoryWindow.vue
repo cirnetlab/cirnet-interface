@@ -4,21 +4,21 @@ import {useExperimentStore} from '../../stores/lab/experiment'
 import {useStationStore} from '../../stores/lab/station'
 import {useAuthStore} from '../../stores/auth'
 import {useUiStore} from '../../stores/workbench/ui'
-import type {ExperimentDocumentReferenceV2} from '@cirnet/contracts/dto'
+import type {VirtualExperimentDocumentReference} from '@cirnet/contracts/dto'
 import {apiClient,errorMessage} from '../../services/api/client'
-import {callOperation} from '../../services/api/operations'
+import {callAvailableOperation} from '../../services/api/operations'
 import LabFeedback from './LabFeedback.vue'
 const experiment=useExperimentStore(),station=useStationStore(),auth=useAuthStore(),ui=useUiStore()
 const selected=computed(()=>experiment.active),current=computed(()=>experiment.currentExecution)
 const selectedIsCurrent=computed(()=>!!selected.value&&selected.value.experiment_id===experiment.ownedActiveId)
-const source=ref<ExperimentDocumentReferenceV2|null>(null),sourceError=ref('')
+const source=ref<VirtualExperimentDocumentReference|null>(null),sourceError=ref('')
 let referenceRequest:AbortController|undefined
 async function refresh(){await Promise.all([experiment.refreshHistory(),experiment.refreshOwned()]);const id=station.executionTarget?.station_id;if(id)await experiment.refreshQueue(id)}
 watch(()=>[experiment.activeId,auth.principal?.principal_id] as const,async([id])=>{
  referenceRequest?.abort();source.value=null;sourceError.value='';if(!id)return
  const controller=new AbortController(),principalId=auth.principal?.principal_id;referenceRequest=controller
  const currentScope=()=>!controller.signal.aborted&&principalId===auth.principal?.principal_id&&id===experiment.activeId
- try{const value=await callOperation(apiClient,'getExperimentDocumentReferenceV2',{path:{experiment_id:id},signal:controller.signal});if(currentScope())source.value=value}
+ try{const value=await callAvailableOperation(apiClient,'getVirtualExperimentDocumentReference',{path:{experiment_id:id},signal:controller.signal});if(currentScope())source.value=value as VirtualExperimentDocumentReference}
  catch(error){if(currentScope())sourceError.value=errorMessage(error)}
 },{immediate:true})
 watch(()=>station.executionTarget?.station_id,id=>{if(id)void experiment.refreshQueue(id)},{immediate:true})

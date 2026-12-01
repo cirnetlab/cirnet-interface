@@ -1,7 +1,9 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import type { CircuitGraphV13 } from '@cirnet/contracts/dto'
 import { useNativeWorkbench } from '../../../composables/workbench/useNativeWorkbench'
+import { useAuthStore } from '../../../stores/auth'
+import { useUiStore } from '../../../stores/workbench/ui'
 import { parseDocumentJson } from '../../../domain/document/json'
 import { nativeProjectRequest } from '../../../services/api/nativeProject'
 import { ApiError } from '../../../services/api/client'
@@ -10,7 +12,7 @@ import NativeSchematicEditor from './NativeSchematicEditor.vue'
 import NativeAssemblyEditor from './NativeAssemblyEditor.vue'
 import NativeMemoryEditor from './NativeMemoryEditor.vue'
 import NativeAssemblyWiring from './NativeAssemblyWiring.vue'
-import type { DesignEdit, NativeAssembly, NativeAssemblyPlacement, NativeBoardChoice, NativeComponentVariant, NativePhysicalEndpoint, NativeSchematic } from './nativeDesign'
+import type { BenchInstrument, DesignEdit, NativeAssembly, NativeAssemblyPlacement, NativeBoardChoice, NativeComponentVariant, NativeJumperRoute, NativePhysicalEndpoint, NativeSchematic } from './nativeDesign'
 
 interface Summary {
   project_id: string
@@ -28,21 +30,29 @@ interface NativeDocument {
   design?: NativeSchematic | NativeAssembly
 }
 
-defineProps<{ locked: boolean; expanded?: boolean }>()
+const props = defineProps<{ locked: boolean; expanded?: boolean; main?: boolean }>()
 const emit = defineEmits<{ projected: [contents: string, name: string]; designChanged: [] }>()
 const token = ref(''), projectName = ref(''), projectIdentifier = ref('')
+const tokenInput = ref<HTMLInputElement>(), newNameInput = ref<HTMLInputElement>(), importInput = ref<HTMLInputElement>()
+const assemblyEditor = ref<InstanceType<typeof NativeAssemblyEditor>>()
+const panel = ref<HTMLDetailsElement>()
 const project = ref<Summary>(), current = ref<NativeDocument>(), documentId = ref('')
 const contents = ref(''), registration = ref(''), assembly = ref('')
+const lastSchematic = ref('')
 const newLibraryId = ref(''), newLibraryName = ref(''), chosenLibrary = ref('')
 const busy = ref(false), error = ref(''), status = ref('')
 const recoveryScope = ref('')
 const recoveryError = ref('')
 const recoveryDraft = ref<Awaited<ReturnType<typeof readNativeDraft>>>()
 const recoveryWritten = ref(false)
-const undo = ref<string[]>([]), redo = ref<string[]>([])
+type HistoryEntry = { id: string; contents: string }
+const undo = ref<HistoryEntry[]>([]), redo = ref<HistoryEntry[]>([])
+const linkedDrawing = ref<NativeDocument>()
 const wiring = ref<CircuitGraphV13>()
 const placementLibrary = ref<{ schematic: string; boards: NativeBoardChoice[]; instances: string[] }>()
 const variants = ref<NativeComponentVariant[]>([])
+const requestedPart = ref<{ type: string }>()
+const requestedAssemblyPart = ref<{ type: BenchInstrument | 'LABEL' }>()
 const dirty = computed(() => !!current.value && current.value.contents !== contents.value)
 const currentEntry = computed(() => project.value?.documents.find(document => document.id === documentId.value))
 const libraries = computed(() => project.value?.documents.filter(document => document.kind === 'library') ?? [])
@@ -50,21 +60,76 @@ const libraryAlreadyLinked = computed(() => currentEntry.value?.links.some(
   link => link.relationship === 'library' && link.target === chosenLibrary.value,
 ) ?? false)
 const schematic = computed(() => project.value?.documents.some(document => document.id === documentId.value && document.kind === 'schematic'))
+const assemblySchematic = computed(() => currentEntry.value?.links.find(link => link.relationship === 'reference' &&
+  project.value?.documents.some(candidate => candidate.kind === 'schematic' && candidate.id === link.target))?.target ?? '')
 const controller = new AbortController()
 const workbench = useNativeWorkbench()
+const auth = useAuthStore()
+const ui = useUiStore()
 const projectionOwner = Symbol()
-defineExpose({ dirty, busy })
-watch([project, documentId, current, assembly, token, dirty], () => {
+let projectionRead = 0
+const canSave = computed(() => dirty.value && !busy.value)
+const canUndo = computed(() => !dirty.value && !busy.value && undo.value.length > 0)
+const canRedo = computed(() => !dirty.value && !busy.value && redo.value.length > 0)
+const canExport = computed(() => !!project.value && !dirty.value && !busy.value)
+const canImport = computed(() => !!schematic.value && !dirty.value && !busy.value)
+const viewport = computed(() => current.value?.design?.kind === 'assembly' && assemblyEditor.value ? {
+  fit: () => { assemblyEditor.value?.fit() },
+  zoomIn: () => { assemblyEditor.value?.zoomIn() },
+  zoomOut: () => { assemblyEditor.value?.zoomOut() },
+  focus: () => { assemblyEditor.value?.focus() },
+  hasContent: current.value.design.placements.length > 0,
+} : undefined)
+defineExpose({
+  dirty, busy, canSave, canUndo, canRedo, canExport, canImport, viewport,
+  projectName: computed(() => project.value?.name ?? ''), documentId,
+  documents: computed(() => project.value?.documents ?? []),
+  openFile, newProject, saveDocument, chooseDocument, showView, chooseCatalogPart,
+  importProjection: () => importInput.value?.click(),
+  exportPackage: () => packageAction('export_package'),
+  restorePackage: () => packageAction('restore_package'),
+  undoEdit: () => applyHistory('undo'), redoEdit: () => applyHistory('redo'),
+})
+watch([documentId, current, token, dirty, () => props.locked], () => { projectionRead++ }, { flush: 'sync' })
+watch([project, documentId, current, assembly, lastSchematic, token, dirty, linkedDrawing], () => {
   const selected = current.value
-  const source = selected && schematic.value && !dirty.value ? {
-    token: token.value.trim(), schematic: documentId.value, assembly: assembly.value || null,
-    manifestRevision: selected.manifest_revision, documentRevision: selected.document_revision,
+  const drawingId = schematic.value ? documentId.value :
+    selected?.design?.kind === 'assembly' ? assemblySchematic.value || lastSchematic.value : ''
+  const drawingRevision = selected?.resource_revisions[drawingId]
+  const assemblyId = selected?.design?.kind === 'assembly' ? documentId.value : assembly.value || null
+  const source = selected && drawingRevision && !dirty.value ? {
+    token: token.value.trim(), schematic: drawingId, assembly: assemblyId,
+    projectId: project.value?.project_id,
+    assemblyRevision: assemblyId ? selected.resource_revisions[assemblyId] : undefined,
+    manifestRevision: selected.manifest_revision, documentRevision: drawingRevision,
   } : undefined
   workbench.selectReferenceSource(projectionOwner, source)
+  if (props.main) {
+    const drawing = selected?.design?.kind === 'schematic' ? selected.design : linkedDrawing.value?.design
+    const available = !dirty.value && drawing?.kind === 'schematic' ? drawing : undefined
+    const edit = schematic.value ? editDesign : editLinkedDrawing
+    workbench.setSchematic(drawingId || undefined, available, available ? edit : undefined)
+  }
 }, { flush: 'sync' })
+watch([current, assemblySchematic, token], async ([selected, drawingId], _, onCleanup) => {
+  let stale = false
+  onCleanup(() => { stale = true })
+  linkedDrawing.value = undefined
+  if (selected?.design?.kind !== 'assembly' || !drawingId) return
+  try {
+    const drawing = await call<NativeDocument>({ action: 'read', id: drawingId })
+    if (!stale && drawing.manifest_revision === selected.manifest_revision &&
+        drawing.document_revision === selected.resource_revisions[drawingId]) linkedDrawing.value = drawing
+  } catch (failure) {
+    if (!stale && !controller.signal.aborted) {
+      error.value = failure instanceof Error ? failure.message : 'The linked schematic could not be opened.'
+    }
+  }
+})
 onBeforeUnmount(() => {
   controller.abort()
   workbench.selectReferenceSource(projectionOwner, undefined)
+  if (props.main) workbench.setSchematic(undefined, undefined)
 })
 
 async function call<T>(request: object): Promise<T> {
@@ -78,6 +143,7 @@ async function call<T>(request: object): Promise<T> {
 }
 
 async function perform(action: () => Promise<unknown>) {
+  if (busy.value || props.locked) return
   busy.value = true
   error.value = ''
   status.value = ''
@@ -87,14 +153,64 @@ async function perform(action: () => Promise<unknown>) {
   } finally { busy.value = false }
 }
 
+function openFile() {
+  if (panel.value) panel.value.open = true
+  panel.value?.scrollIntoView({ block: 'nearest' })
+  void nextTick(() => tokenInput.value?.focus())
+}
+
+function newProject() {
+  if (dirty.value || busy.value) return
+  if (project.value) closeProject()
+  openFile()
+  void nextTick(() => newNameInput.value?.focus())
+}
+
+function showView(kind: 'assembly' | 'schematic') {
+  if (dirty.value || busy.value) return
+  const available = project.value?.documents.filter(entry => entry.kind === kind) ?? []
+  const target = available.find(entry => entry.id === documentId.value) ?? available[0]
+  if (target && target.id !== documentId.value) chooseDocument(target.id)
+}
+
+function chooseCatalogPart(type: string) {
+  if (dirty.value || busy.value) return
+  if (type === 'OSCILLOSCOPE' || type === 'GENERATOR' || type === 'LABEL' && current.value?.design?.kind === 'assembly') {
+    const id = current.value?.design?.kind === 'assembly' ? documentId.value :
+      project.value?.documents.find(row => row.kind === 'assembly')?.id
+    if (!id) { openFile(); return }
+    void perform(async () => {
+      if (id !== documentId.value) { await readDocument(id); clearHistory() }
+      requestedAssemblyPart.value = { type }
+      void nextTick(() => assemblyEditor.value?.focus())
+    })
+    return
+  }
+  const id = schematic.value ? documentId.value : project.value?.documents.find(row => row.kind === 'schematic')?.id
+  if (!id) { openFile(); return }
+  void perform(async () => {
+    if (id !== documentId.value) {
+      await readDocument(id)
+      clearHistory()
+    }
+    if (type === 'LABEL') { requestedPart.value = { type }; return }
+    const selected = current.value!
+    variants.value = (await call<{ variants: NativeComponentVariant[] }>({ action: 'read_catalog', id, basis: basis(selected) })).variants
+    requestedPart.value = { type }
+    if (!variants.value.some(part => part.catalog_type === type)) error.value = 'The component is unavailable in the linked native libraries.'
+  })
+}
+
 function closeProject() {
   project.value = undefined
+  requestedAssemblyPart.value = undefined
   current.value = undefined
   wiring.value = undefined
   documentId.value = ''
   contents.value = ''
   registration.value = ''
   assembly.value = ''
+  lastSchematic.value = ''
   token.value = ''
   newLibraryId.value = newLibraryName.value = chosenLibrary.value = ''
   recoveryScope.value = ''
@@ -109,7 +225,7 @@ function openProject(create: boolean) {
       ? { action: 'create', project_id: projectIdentifier.value.trim(), name: projectName.value.trim() }
       : { action: 'open' })
     recoveryScope.value = project.value.recovery_scope
-      ? project.value.recovery_scope + ':' + project.value.project_id : ''
+      ? JSON.stringify([auth.principal?.principal_id ?? null, project.value.recovery_scope, project.value.project_id]) : ''
   })
 }
 function showDocument(id: string, opened: NativeDocument) {
@@ -117,6 +233,14 @@ function showDocument(id: string, opened: NativeDocument) {
   wiring.value = undefined
   documentId.value = id
   current.value = opened
+  if (props.main && opened.design) ui.selectEditor(opened.design.kind === 'assembly' ? '3d' : 'schematic')
+  if (opened.design?.kind === 'schematic') lastSchematic.value = id
+  if (opened.design?.kind === 'assembly' && !lastSchematic.value) {
+    const entry = project.value?.documents.find(row => row.id === id)
+    const link = entry?.links.find(row => row.relationship === 'reference' &&
+      project.value?.documents.some(doc => doc.id === row.target && doc.kind === 'schematic'))
+    lastSchematic.value = link?.target ?? ''
+  }
   contents.value = opened.contents
   recoveryWritten.value = false
 }
@@ -144,8 +268,7 @@ function placeInAssembly(schematic: string, placement: NativeAssemblyPlacement) 
     project.value = result.project
     showDocument(id, result.document)
     placementLibrary.value = undefined
-    undo.value = [...undo.value.slice(-7), selected.contents]
-    redo.value = []
+    recordEdit(id, selected.contents)
     emit('designChanged')
     status.value = placement.kind === 'rigid_mount' || placement.kind === 'flexible_mount'
       ? 'Board mount saved.' : 'Native assembly placement saved.'
@@ -161,19 +284,19 @@ function readWiring(schematic: string) {
     wiring.value = parseDocumentJson(result.graph, 'structural') as CircuitGraphV13
   })
 }
-function addPhysicalLink(schematic: string, start: NativePhysicalEndpoint, end: NativePhysicalEndpoint) {
+function addPhysicalLink(schematic: string, start: NativePhysicalEndpoint, end: NativePhysicalEndpoint, route?: NativeJumperRoute, replaceJumper?: string) {
   const selected = current.value, id = documentId.value
   if (!selected || busy.value || dirty.value) return
   void perform(async () => {
     const result = await call<{ project: Summary; document: NativeDocument }>({
-      action: 'add_physical_link', id, schematic, basis: basis(selected), link: { id: 'link-' + crypto.randomUUID(), start, end },
+      action: 'add_physical_link', id, schematic, basis: basis(selected), link: { id: replaceJumper ?? 'link-' + crypto.randomUUID(), start, end },
+      route, replace_jumper: replaceJumper,
     })
     project.value = result.project
     showDocument(id, result.document)
-    undo.value = [...undo.value.slice(-7), selected.contents]
-    redo.value = []
+    recordEdit(id, selected.contents)
     emit('designChanged')
-    status.value = 'Native assembly link saved.'
+    status.value = replaceJumper ? 'Native jumper moved.' : 'Native assembly link saved.'
   })
 }
 async function readDocument(id: string) {
@@ -236,7 +359,12 @@ function clearHistory() {
   undo.value = []
   redo.value = []
 }
+function recordEdit(id: string, contents: string) {
+  undo.value = [...undo.value.slice(-7), { id, contents }]
+  redo.value = []
+}
 function chooseDocument(id: string) {
+  if (dirty.value || busy.value) return
   void perform(async () => {
     await readDocument(id)
     variants.value = []
@@ -247,8 +375,8 @@ function chooseDocument(id: string) {
 function basis({ manifest_revision, document_revision, resource_revisions }: NativeDocument) {
   return { manifest_revision, document_revision, resource_revisions }
 }
-async function writeContents(selected: NativeDocument, bytes: string) {
-  project.value = await call<Summary>({ action: 'save', id: documentId.value, ...basis(selected), contents: bytes })
+async function writeContents(id: string, selected: NativeDocument, bytes: string) {
+  project.value = await call<Summary>({ action: 'save', id, ...basis(selected), contents: bytes })
   emit('designChanged')
   await readDocument(documentId.value)
 }
@@ -257,7 +385,7 @@ function saveDocument() {
   if (!selected) return
   void perform(async () => {
     const saved = contents.value, scope = recoveryScope.value, id = documentId.value
-    await writeContents(selected, saved)
+    await writeContents(id, selected, saved)
     if (scope) {
       try { await discardNativeDraft(scope, id, selected.document_revision, saved) }
       catch (failure) { reportRecoveryError(failure) }
@@ -269,16 +397,39 @@ function saveDocument() {
 function editDesign(edit: DesignEdit) {
   const selected = current.value, id = documentId.value
   if (!selected || dirty.value || busy.value) return
+  void perform(() => writeDesign(id, selected, edit))
+}
+function editLinkedDrawing(edit: DesignEdit) {
+  const selected = linkedDrawing.value, id = assemblySchematic.value
+  if (!selected || !id || dirty.value || busy.value || selected.manifest_revision !== current.value?.manifest_revision) return
+  void perform(() => writeDesign(id, selected, edit))
+}
+async function writeDesign(id: string, selected: NativeDocument, edit: DesignEdit) {
+  const result = await call<{ project: Summary; document: NativeDocument }>({
+    action: 'edit_design', id, basis: basis(selected), edit,
+  })
+  project.value = result.project
+  if (id === documentId.value) showDocument(id, result.document)
+  else await readDocument(documentId.value)
+  recordEdit(id, selected.contents)
+  emit('designChanged')
+  status.value = edit.kind === 'set_memory_bytes' ? 'Native memory image saved.' : 'Native graphical edit saved.'
+}
+function dropCatalog(type: string, sheet: string, position_nm: [number, number]) {
+  const selected = current.value, id = documentId.value, design = selected?.design
+  if (!selected || design?.kind !== 'schematic' || dirty.value || busy.value) return
   void perform(async () => {
-    const result = await call<{ project: Summary; document: NativeDocument }>({
-      action: 'edit_design', id, basis: basis(selected), edit,
-    })
-    project.value = result.project
-    showDocument(id, result.document)
-    undo.value = [...undo.value.slice(-7), selected.contents]
-    redo.value = []
-    emit('designChanged')
-    status.value = edit.kind === 'set_memory_bytes' ? 'Native memory image saved.' : 'Native graphical edit saved.'
+    const catalog = await call<{ variants: NativeComponentVariant[] }>({ action: 'read_catalog', id, basis: basis(selected) })
+    const part = catalog.variants.find(variant => variant.catalog_type === type)
+    if (!part) throw new Error('The component is unavailable in the linked native libraries.')
+    const used = new Set(design.symbols.map(symbol => symbol.reference))
+    let index = 1
+    while (used.has('U' + index)) index++
+    const { library, component, revision, variant } = part
+    await writeDesign(id, selected, { kind: 'place_component', placement: {
+      library, component, revision, variant, sheet, position_nm,
+      instance: 'part-' + crypto.randomUUID(), reference: 'U' + index,
+    } })
   })
 }
 function readCatalog() {
@@ -298,9 +449,11 @@ function applyHistory(direction: 'undo' | 'redo') {
   const previous = from.value.at(-1)
   if (!selected || previous === undefined || dirty.value || busy.value) return
   void perform(async () => {
-    await writeContents(selected, previous)
+    const target = previous.id === documentId.value ? selected : await call<NativeDocument>({ action: 'read', id: previous.id })
+    if (target.manifest_revision !== selected.manifest_revision) throw new Error('The project changed. Reopen the document before retrying.')
+    await writeContents(previous.id, target, previous.contents)
     from.value = from.value.slice(0, -1)
-    to.value = [...to.value, selected.contents]
+    to.value = [...to.value, { id: previous.id, contents: target.contents }]
     status.value = direction === 'undo' ? 'Native edit undone.' : 'Native edit redone.'
   })
 }
@@ -385,22 +538,33 @@ function generate() {
     status.value = 'Projection ready for validation and saving.'
   })
 }
-function reverseProjection(event: Event) {
+async function reverseProjection(event: Event) {
   const input = event.target as HTMLInputElement
   const graph = input.files?.[0], selected = current.value
   input.value = ''
-  if (!graph || !selected || dirty.value) return
-  void perform(async () => {
+  if (!graph || !selected || !canImport.value || props.locked) return
+  const id = documentId.value
+  const read = ++projectionRead
+  const currentRead = () => read === projectionRead && !controller.signal.aborted && canImport.value && !props.locked
+  try {
     if (graph.size > 2_000_000) throw new Error('Projection exceeds the circuit file size limit.')
-    project.value = await call<Summary>({
-      action: 'import_projection', schematic: documentId.value, manifest_revision: selected.manifest_revision,
-      document_revision: selected.document_revision, graph: await graph.text(),
+    const bytes = await graph.text()
+    if (!currentRead()) return
+    await perform(async () => {
+      project.value = await call<Summary>({
+        action: 'import_projection', schematic: id, manifest_revision: selected.manifest_revision,
+        document_revision: selected.document_revision, graph: bytes,
+      })
+      emit('designChanged')
+      await readDocument(id)
+      clearHistory()
+      status.value = 'Schematic updated from the projection.'
     })
-    emit('designChanged')
-    await readDocument(documentId.value)
-    clearHistory()
-    status.value = 'Schematic updated from the projection.'
-  })
+  } catch (failure) {
+    if (!currentRead()) return
+    status.value = ''
+    error.value = failure instanceof Error ? failure.message : 'Cannot read the projection file.'
+  }
 }
 function packageAction(action: 'export_package' | 'verify_package' | 'restore_package') {
   void perform(async () => {
@@ -411,15 +575,15 @@ function packageAction(action: 'export_package' | 'verify_package' | 'restore_pa
 </script>
 
 <template>
-  <details :open="expanded">
+  <details ref="panel" :open="expanded">
     <summary>Edit a native project</summary>
     <fieldset :disabled="busy || locked">
       <legend>Local Project Manager</legend>
       <template v-if="!project">
-        <label>Project helper token <input v-model="token" type="password" autocomplete="off" spellcheck="false"></label>
+        <label>Project helper token <input ref="tokenInput" v-model="token" type="password" autocomplete="off" spellcheck="false"></label>
         <button type="button" @click="openProject(false)">Open native project</button>
         <label>Native project ID <input v-model="projectIdentifier"></label>
-        <label>Native project name <input v-model="projectName"></label>
+        <label>Native project name <input ref="newNameInput" v-model="projectName"></label>
         <button type="button" :disabled="!projectIdentifier.trim() || !projectName.trim()" @click="openProject(true)">Create native project</button>
       </template>
       <template v-else>
@@ -462,13 +626,17 @@ function packageAction(action: 'export_package' | 'verify_package' | 'restore_pa
               {{ libraryAlreadyLinked ? 'Unlink native library' : 'Link native library' }}
             </button>
           </fieldset>
-          <NativeSchematicEditor v-if="current.design?.kind === 'schematic'" :key="documentId"
-            :design="current.design" :variants="variants" :disabled="dirty || busy"
-            @read-catalog="readCatalog" @edit="editDesign" />
-          <NativeAssemblyEditor v-else-if="current.design?.kind === 'assembly'" :key="documentId"
-            :design="current.design" :disabled="dirty || busy"
-            :schematics="project.documents.filter(document => document.kind === 'schematic')" :library="placementLibrary"
-            @edit="editDesign" @read="readAssemblyPlacements" @place="placeInAssembly" />
+          <KeepAlive :max="2">
+            <NativeSchematicEditor v-if="current.design?.kind === 'schematic'" :key="documentId"
+              :design="current.design" :variants="variants" :requested-part="requestedPart" :disabled="dirty || busy"
+              @read-catalog="readCatalog" @edit="editDesign" @drop-catalog="dropCatalog" />
+            <NativeAssemblyEditor v-else-if="current.design?.kind === 'assembly'" ref="assemblyEditor" :key="documentId"
+              :design="current.design" :disabled="dirty || busy"
+              :schematics="project.documents.filter(document => document.kind === 'schematic')" :library="placementLibrary" :wiring-schematic="assemblySchematic"
+              :drawing="linkedDrawing?.design?.kind === 'schematic' ? linkedDrawing.design : undefined"
+              :requested-assembly-part="requestedAssemblyPart"
+              @edit="editDesign" @edit-schematic="editLinkedDrawing" @read="readAssemblyPlacements" @place="placeInAssembly" @wire="addPhysicalLink" />
+          </KeepAlive>
           <NativeAssemblyWiring v-if="current.design?.kind === 'assembly'" :key="'wiring:' + documentId"
             :schematics="project.documents.filter(item => item.kind === 'schematic')" :disabled="dirty || busy"
             :graph="wiring" @read="readWiring" @add="addPhysicalLink"
@@ -503,11 +671,11 @@ function packageAction(action: 'export_package' | 'verify_package' | 'restore_pa
               <option v-for="item in project.documents.filter(document => document.kind === 'assembly')" :key="item.id" :value="item.id">{{ item.title || item.id }}</option>
             </select>
           </label>
-          <button type="button" :disabled="dirty" @click="generate">Generate CircuitGraph 1.3</button>
           <label>Apply CircuitGraph to the native schematic
-            <input type="file" accept=".json,application/json" :disabled="dirty" @change="reverseProjection">
+            <input ref="importInput" type="file" accept=".json,application/json" :disabled="dirty" @change="reverseProjection">
           </label>
         </template>
+        <button v-if="schematic || assemblySchematic" type="button" :disabled="dirty" @click="generate">Generate CircuitGraph 1.3</button>
         <details>
           <summary>Native project package</summary>
           <button type="button" :disabled="dirty" @click="packageAction('export_package')">Export .cirpkg</button>

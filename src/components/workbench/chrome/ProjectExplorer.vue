@@ -1,15 +1,10 @@
 <script setup lang="ts">
 import { nextTick } from 'vue'
-import { useCircuitStore } from '../../../stores/documents/circuit'
-import { useWorkspaceStore } from '../../../stores/workbench/workspace'
+import type NativeProjectPanel from '../execution/NativeProjectPanel.vue'
 import { useUiStore } from '../../../stores/workbench/ui'
-import { getDefinition } from '../../../data/editorCatalog'
-import { ribbonGroups } from '../../../data/ribbon'
 import WorkbenchIcon from './WorkbenchIcon.vue'
 import DockResizeHandle from './DockResizeHandle.vue'
-
-const circuit = useCircuitStore()
-const workspace = useWorkspaceStore()
+const props = defineProps<{ nativePanel?: InstanceType<typeof NativeProjectPanel> }>()
 const ui = useUiStore()
 
 function closeExplorer() {
@@ -40,44 +35,17 @@ function escapeExplorer(event: KeyboardEvent) {
     </header>
     <div class="explorer-content">
       <details open>
-        <summary>{{ circuit.current?.name || 'No circuit' }}</summary>
-        <details open>
-          <summary>Components <small>{{ circuit.graph?.modules.length ?? 0 }}</small></summary>
-          <ul v-if="circuit.graph?.modules.length" class="explorer-components">
-            <li v-for="module in circuit.graph.modules" :key="module.id">
-              <button type="button" :aria-pressed="workspace.selectedModuleId === module.id"
-                :title="module.id + ' · ' + (getDefinition(module.type)?.name ?? module.type)"
-                @click="workspace.selectModule(module.id)">
-                <WorkbenchIcon name="component" />
-                <span>{{ module.id }} <small>{{ getDefinition(module.type)?.name ?? module.type }}</small></span>
-              </button>
-            </li>
-          </ul>
-          <p v-else class="explorer-empty">Add a component from the Ribbon.</p>
-        </details>
-        <details>
-          <summary>Views</summary>
-          <ul class="explorer-components">
-            <li><button type="button" :aria-pressed="ui.activeEditor === '3d'" @click="ui.selectEditor('3d')"><WorkbenchIcon name="view-3d" /> 3D Simulation</button></li>
-            <li><button type="button" :aria-pressed="ui.activeEditor === 'schematic'" @click="ui.selectEditor('schematic')"><WorkbenchIcon name="schematic" /> Schematic</button></li>
-          </ul>
-        </details>
-        <details v-if="circuit.drafts.length > 1">
-          <summary>Session drafts</summary>
-          <ul class="explorer-components">
-            <li v-for="draft in circuit.drafts" :key="draft.id">
-              <button type="button" :aria-pressed="circuit.activeId === draft.id" @click="circuit.openDraft(draft.id)">{{ draft.name }}</button>
-            </li>
-          </ul>
-        </details>
-        <details>
-          <summary>Libraries</summary>
-          <ul class="explorer-components">
-            <li v-for="group in ribbonGroups" :key="group.id">
-              <button type="button" @click="ui.openLibrary(group.id)">{{ group.label }}</button>
-            </li>
-          </ul>
-        </details>
+        <summary>{{ props.nativePanel?.projectName || 'No native project' }}</summary>
+        <ul class="explorer-components">
+          <li v-for="entry in props.nativePanel?.documents" :key="entry.id">
+            <button type="button" :aria-pressed="props.nativePanel?.documentId === entry.id"
+              :disabled="props.nativePanel?.dirty || props.nativePanel?.busy" @click="props.nativePanel?.chooseDocument(entry.id)">
+              <WorkbenchIcon :name="entry.kind === 'assembly' ? 'view-3d' : entry.kind === 'schematic' ? 'schematic' : 'library'" />
+              <span>{{ entry.title || entry.id }}</span>
+            </button>
+          </li>
+        </ul>
+        <button v-if="!props.nativePanel?.projectName" type="button" @click="props.nativePanel?.openFile()">Open native project</button>
         <details>
           <summary>Results</summary>
           <ul class="explorer-components">

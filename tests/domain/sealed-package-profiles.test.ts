@@ -1,8 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import corpus from '@cirnet/contracts/fixtures/sealed-package-parity.json' with { type: 'json' }
-import type { CircuitGraph } from '../../src/types/circuit'
-import { validateMountBindings } from '../../src/electrical/mounting/mounting'
+import type { ComponentPose } from '../../src/types/circuit'
 import { getPartForType, MM_TO_WORLD, packageLeadCollisionRadiusMm } from '../../src/data/partCatalog'
 import { getMechanicalProfile, resolveFlexibleGeometry, solveFlexibleMount, flexibleLeadsHitBody, rotationMatrix, transformPoint, addPoint } from '../../src/electrical/mounting/flexibleGeometry'
 import { parseStructural } from '../../src/contracts/structural'
@@ -11,9 +10,8 @@ import { boardContactMechanics } from '../../src/geometry/breadboard/BreadboardM
 test('all shaped package profiles resolve through the generated contract and shared mm parity corpus', () => {
   assert.equal(corpus.cases.length, 24)
   for (const item of corpus.cases) {
-    const graph = item.graph as CircuitGraph, [board, module] = graph.modules, part = getPartForType(module!.type, module!.mount)!
+    const [board, module] = item.graph.modules as ComponentPose[], part = getPartForType(module!.type, module!.mount)!
     parseStructural('PackageShapeV1', part.package.shape)
-    validateMountBindings(graph)
     const result = resolveFlexibleGeometry(module!, part, board!)
     for (const [i, expected] of item.expectedGeometry.entries()) {
       const lead = result.leads[i]!
@@ -22,10 +20,10 @@ test('all shaped package profiles resolve through the generated contract and sha
     }
     const profile = getMechanicalProfile(module!.type, module!.mount)!
     if (part.package.shape!.leadSection.kind === 'round' && part.package.leadDiameterMm === .6) assert.ok(profile.minBendRadiusMm >= .4)
-    const invalid = structuredClone(graph)
-    if (invalid.modules[1]!.mount?.kind !== 'breadboard-flexible') throw Error('Fixture requires a flexible mount')
-    invalid.modules[1]!.mount.bodyPose.position.y -= 1
-    assert.throws(() => validateMountBindings(invalid))
+    const invalid = structuredClone(module!)
+    assert.equal(invalid.mount?.kind, 'breadboard-flexible')
+    invalid.mount.bodyPose.position.y -= 1
+    assert.throws(() => resolveFlexibleGeometry(invalid, part, board!))
   }
 })
 
@@ -48,8 +46,8 @@ test('current generic package remains fixed while automatic axial poses and radi
 })
 
 test('square lead obstacle collision includes the diagonal envelope beyond half wire diameter', () => {
-  const graph = structuredClone(corpus.cases.find(item => item.id === 'sealed-generic_led-11')!.graph) as CircuitGraph
-  const [board, module] = graph.modules, part = getPartForType(module!.type, module!.mount)!, geometry = resolveFlexibleGeometry(module!, part, board!)
+  const components = corpus.cases.find(item => item.id === 'sealed-generic_led-11')!.graph.modules as ComponentPose[]
+  const [board, module] = components, part = getPartForType(module!.type, module!.mount)!, geometry = resolveFlexibleGeometry(module!, part, board!)
   const yaw = rotationMatrix({ x:0, y:board!.rotation??0, z:0 }), local = geometry.leads[0]!.points.at(-2)!
   const position = {x:board!.position?.x??0,y:board!.position?.y??0,z:board!.position?.z??0}
   const center = addPoint(position, transformPoint(yaw, local)), width = .1*MM_TO_WORLD
@@ -58,5 +56,5 @@ test('square lead obstacle collision includes the diagonal envelope beyond half 
   const shift = transformPoint(yaw, { x:0, y:0, z:(.1+.31)*MM_TO_WORLD })
   const obstacle = { center:addPoint(center, shift), axes:[{x:1,y:0,z:0},{x:0,y:1,z:0},{x:0,y:0,z:1}], half:{x:width,y:width,z:width} }
   assert.ok(packageLeadCollisionRadiusMm(part.package) > part.package.leadDiameterMm/2)
-  assert.equal(flexibleLeadsHitBody(module!, graph.modules, obstacle), true)
+  assert.equal(flexibleLeadsHitBody(module!, components, obstacle), true)
 })

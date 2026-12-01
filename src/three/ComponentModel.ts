@@ -1,12 +1,11 @@
 import { Box3, BoxGeometry, CanvasTexture, CylinderGeometry, Group, Mesh, MeshStandardMaterial, SphereGeometry, Sprite, SpriteMaterial, SRGBColorSpace, Vector3 } from 'three'
 import { getDefinition, type LogicalPort } from '../data/editorCatalog'
-import type { CircuitModule } from '../types/circuit'
 import { addBreadboardHousing, BREADBOARD_PLASTIC_COLOR } from './breadboard/BreadboardHousing'
 import { getBreadboardGeometrySpec } from '../geometry/breadboard/BreadboardGeometrySpec'
 import { addPowerSupplyModel, applyPowerSupplyControls, POWER_SUPPLY_VISUAL_SIZE, supplyTerminalAnchor } from './instruments/PowerSupplyModel'
 import { addOscilloscopeModel } from './instruments/OscilloscopeModel'
 import { addFunctionGeneratorModel } from './instruments/FunctionGeneratorModel'
-import { getPartForModule, MM_TO_WORLD } from '../data/partCatalog'
+import { getPartForModule, MM_TO_WORLD, type PartDefinition } from '../data/partCatalog'
 import { addPackageModel, packagePinAnchor } from './package/PackageModel'
 import { subduedBodyColor } from './package/PackageMaterials'
 import { preserveStructureLighting } from './StudioEnvironment'
@@ -14,6 +13,7 @@ import { updateFlexiblePackageGeometry } from './package/FlexiblePackageGeometry
 import { moduleWorldPose } from '../electrical/mounting/modulePose'
 import { addLabelModel } from './labels/LabelModel'
 import { updateMountedPackageInsertion } from './package/MountedPackageInsertion'
+import type { ComponentVisual, SceneComponent } from './scene/SceneContent'
 
 export { disposeObject } from './scene/ObjectResources'
 
@@ -291,7 +291,7 @@ function createBreadboard100Texture(type: string): CanvasTexture | null {
   return texture
 }
 
-export function portAnchor(type: string, port: LogicalPort, module?: CircuitModule, modules: CircuitModule[] = []): Vector3 {
+export function portAnchor(type: string, port: LogicalPort, module?: SceneComponent, modules: SceneComponent[] = []): Vector3 {
   // DC is not mountable: this visual projection aligns wires/picking with the
   // detailed Structure posts while its canonical pin IDs/footprint stay intact.
   const supply = type === 'DC_SUPPLY' ? supplyTerminalAnchor(port.id) : null
@@ -304,12 +304,20 @@ export function portAnchor(type: string, port: LogicalPort, module?: CircuitModu
   return new Vector3(side * (definition.size[0] / 2 + 0.2), definition.size[1] + 0.16, ((peers.indexOf(port) + 1) / (peers.length + 1) - 0.5) * definition.size[2])
 }
 
-export function buildComponent(module: CircuitModule, modules: CircuitModule[] = []): Group {
+export function buildComponent(module: SceneComponent, modules: SceneComponent[] = []): Group {
+  const group = buildComponentVisual(module, getPartForModule(module))
+  group.userData.signature = JSON.stringify([module.type, module.properties, module.mount?.partId, module.mount?.partRevision, module.mount?.packageId, module.mount?.packageRevision, module.physicalDescriptor])
+  updateFlexiblePackageGeometry(group, module, modules)
+  updateMountedPackageInsertion(group, module, modules)
+  applyPose(group, modules.length ? moduleWorldPose(module, modules) : module)
+  return group
+}
+
+export function buildComponentVisual(module: ComponentVisual, part: PartDefinition | undefined): Group {
   const definition = getDefinition(module.type)
-  const part = getPartForModule(module)
   const [w, h, d] = definition?.visual === 'supply' ? POWER_SUPPLY_VISUAL_SIZE : part ? [part.package.bodyMm.x * MM_TO_WORLD, part.package.bodyMm.y * MM_TO_WORLD, part.package.bodyMm.z * MM_TO_WORLD] : definition?.size ?? [1.5, 0.5, 1]
   const group = new Group()
-  group.userData = { kind: 'module', id: module.id, type: module.type, size: [w, h, d], signature: JSON.stringify([module.type, module.properties, module.mount?.partId, module.mount?.partRevision, module.mount?.packageId, module.mount?.packageRevision, module.physicalDescriptor]) }
+  group.userData = { kind: 'module', id: module.id, type: module.type, size: [w, h, d] }
   const material = (color: string) => new MeshStandardMaterial({ color, roughness: 0.65, metalness: 0.12 })
   const box = (x: number, y: number, z: number, sx: number, sy: number, sz: number, color: string) => {
     const mesh = new Mesh(new BoxGeometry(sx, sy, sz), material(color)); mesh.userData.selectionSurface = true; mesh.position.set(x, y, z); group.add(mesh); return mesh
@@ -322,7 +330,7 @@ export function buildComponent(module: CircuitModule, modules: CircuitModule[] =
   if (module.type === 'LABEL') {
     addLabelModel(group, module)
   } else if (definition?.visual === 'supply') {
-    addPowerSupplyModel(group, [w, h, d])
+    addPowerSupplyModel(group, [w, h, d], typeof module.properties?.current_limit_a === 'number')
     if (part) { group.userData.packageId = part.package.id; group.userData.definitionId = part.id }
   } else if (part) {
     addPackageModel(group, module, part)
@@ -381,13 +389,11 @@ export function buildComponent(module: CircuitModule, modules: CircuitModule[] =
   // world AABB again after yaw needlessly inflates the silhouette of tall models.
   const visualBounds = new Box3().setFromObject(group)
   group.userData.visualBounds = [visualBounds.min.toArray(), visualBounds.max.toArray()]
-  updateFlexiblePackageGeometry(group, module, modules)
-  updateMountedPackageInsertion(group, module, modules)
-  applyPose(group, modules.length ? moduleWorldPose(module, modules) : module)
+  if (definition?.visual === 'supply') applyPowerSupplyControls(group, module.properties)
   preserveStructureLighting(group)
   return group
 }
-export function applyPose(group: Group, module: CircuitModule) {
+export function applyPose(group: Group, module: SceneComponent) {
   group.position.set(module.position?.x ?? 0, module.position?.y ?? 0, module.position?.z ?? 0)
   group.rotation.y = ((module.rotation ?? 0) % 360) * Math.PI / 180
   if (getDefinition(module.type)?.visual === 'supply') applyPowerSupplyControls(group, module.properties)

@@ -7,10 +7,9 @@ import { getPartForType, historicalPartCatalog, physicalDescriptorForPart } from
 import { defaultLeadProperties, isLeadEditableType, normalizeLeadProperties, parseLeadQuantity, readLeadProperties, validateLeadProperties } from '../../src/data/leadProperties'
 import { createFormedLeadGeometry } from '../../src/three/package/LeadGeometry'
 import { createSceneManager } from '../../src/three/scene/SceneManager'
-import { solveMounting, validateMountBindings } from '../../src/electrical/mounting/mounting'
-import { resolveElectricalNets } from '../../src/electrical/connectivity/nets'
+import { solveMounting } from '../../src/electrical/mounting/mounting'
 import { moduleLocalToWorld } from '../../src/electrical/mounting/modulePose'
-import type { CircuitGraph, CircuitModule } from '@cirnet/contracts/dto'
+import type { ComponentPose } from '../../src/types/circuit'
 
 test('lead settings have bounded millimetre input, preserve omitted old properties and reject malformed forms', () => {
   assert.deepEqual(readLeadProperties(undefined), defaultLeadProperties)
@@ -100,33 +99,33 @@ test('lead replacement disposes each previous geometry once and final teardown r
   assert.equal(oldDisposed, 1); assert.equal(currentDisposed, 1); assert.equal(bodyDisposed, 1)
 })
 
-test('a mounted lead edit preserves contacts, electrical nets, picking objects and wire endpoint projections', () => {
-  const board: CircuitModule = { id: 'BB', type: 'BREADBOARD_630', position: { x: 2, y: .2, z: 3 }, rotation: 37 }
+test('a mounted lead edit preserves contacts, picking objects and the connected wire route', () => {
+  const board: ComponentPose = { id: 'BB', type: 'BREADBOARD_630', position: { x: 2, y: .2, z: 3 }, rotation: 37 }
   const target = moduleLocalToWorld({ x: 0, y: .309, z: -.715 }, board)
   const legacy=historicalPartCatalog.filter(part=>part.editorType==='RESISTOR_AXIAL').sort((a,b)=>a.revision-b.revision)[0]!
   const solution = solveMounting('RESISTOR_AXIAL', target, 37, [board],'R1',physicalDescriptorForPart(legacy))!
   assert.equal(solution.valid, true, solution.reason)
-  const resistor: CircuitModule = { id: 'R1', type: 'RESISTOR_AXIAL', mount: solution.mount }
-  const graph: CircuitGraph = { schema_version: '1.1', circuit_id: 'lead-edit', modules: [board, resistor], connections: [] }
+  const resistor: ComponentPose = { id: 'R1', type: 'RESISTOR_AXIAL', mount: solution.mount }
+  const components = [board, resistor, { id: 'CLK', type: 'CLOCK', position: { x: -3, y: 0, z: -3 } }]
+  const wire = { source: 'CLK.OUT', destination: 'R1.A' }
   const manager = createSceneManager({ renderer: { setSize() {}, render() {}, dispose() {} }, requestFrame: () => 1, cancelFrame() {} })
   try {
-    manager.syncGraph(graph)
+    manager.syncScene(components, [wire])
     const model = manager.models.get('R1')!
     const contact = model.getObjectByName('package-pin-target-A')!, body = model.getObjectByName('package-body')!
     const initialTop = model.userData.visualBounds[1][1] as number
     manager.highlight('R1')
     const outline = model.children.find(child => child.userData.isOutline)!
-    const mount = JSON.stringify(resistor.mount), nets = resolveElectricalNets(graph).endpointNetIds
+    const mount = structuredClone(resistor.mount), route = structuredClone(manager.wireRoute(wire)!.points)
     const endpoint = manager.wireContext.endpoint('R1.A')!
     const before = JSON.stringify(endpoint)
     resistor.properties = { leadForm: 'offset-s', leadLengthMm: 4, bodyLiftMm: 6 }
-    manager.syncGraph(graph)
-    validateMountBindings(graph)
+    manager.syncScene(components, [wire])
     assert.ok(manager.models.get('R1') === model)
     assert.ok(model.getObjectByName('package-pin-target-A') === contact)
     assert.ok(model.getObjectByName('package-body') === body)
-    assert.equal(JSON.stringify(resistor.mount), mount)
-    assert.deepEqual(resolveElectricalNets(graph).endpointNetIds, nets)
+    assert.deepEqual(resistor.mount, mount)
+    assert.deepEqual(manager.wireRoute(wire)!.points, route)
     assert.equal(JSON.stringify(manager.wireContext.endpoint('R1.A')), before)
     assert.ok(model.userData.visualBounds[1][1] > initialTop + .25, 'gizmo bounds follow the raised body in its local frame')
     assert.ok(model.children.find(child => child.userData.isOutline) !== outline, 'selected contour follows the changed lead geometry and raised body')

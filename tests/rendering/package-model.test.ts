@@ -8,7 +8,7 @@ import { partCatalog, physicalDescriptorForPart, type PartDefinition } from '../
 import { createSceneManager } from '../../src/three/scene/SceneManager'
 import { solveMounting } from '../../src/electrical/mounting/mounting'
 import { moduleLocalToWorld } from '../../src/electrical/mounting/modulePose'
-import type { CircuitModule } from '@cirnet/contracts/dto'
+import type { ComponentPose } from '../../src/types/circuit'
 
 test('SN74HC08N renders fourteen separate metal leads on the physical PDIP rows', () => {
   const model = buildComponent({ id: 'U1', type: 'SN74HC08N' })
@@ -256,12 +256,12 @@ test('source banana terminals place the actual pick point on their visible posts
 
 test('mounted DIP pin hit volumes remain pickable above real sockets in top and oblique views', () => {
   const manager = createSceneManager({ renderer: { setSize() {}, render() {}, dispose() {} }, requestFrame: () => 1, cancelFrame() {} })
-  const board: CircuitModule = { id: 'BB', type: 'BREADBOARD', position: { x: 2, y: .2, z: -1 }, rotation: 37 }
+  const board: ComponentPose = { id: 'BB', type: 'BREADBOARD', position: { x: 2, y: .2, z: -1 }, rotation: 37 }
   const desired = moduleLocalToWorld({ x: 0, y: .309, z: 0 }, board), candidate = solveMounting('SN74HC08N', desired, 37, [board])!
   try {
     assert.ok(candidate.valid)
     manager.resize(1200, 900)
-    manager.syncGraph({ schema_version: '1.1', circuit_id: 'pick-physical', modules: [board, { id: 'U1', type: 'SN74HC08N', mount: candidate.mount }], connections: [] })
+    manager.syncScene([board, { id: 'U1', type: 'SN74HC08N', mount: candidate.mount }], [])
     for (const [camera, pins] of [[{ x: 0, y: 5, z: 0 }, Array.from({ length: 14 }, (_, i) => String(i + 1))], [{ x: 0, y: 3, z: 3 }, ['1', '2', '3', '4', '5', '6', '7']]] as const) {
       const worldCamera = moduleLocalToWorld(camera, board)
       manager.camera.position.set(worldCamera.x, worldCamera.y, worldCamera.z); manager.camera.lookAt(desired.x, desired.y, desired.z); manager.camera.updateMatrixWorld()
@@ -371,7 +371,7 @@ test('display segments stay above their dark face with positive depth clearance 
 })
 
 test('R/C property appearance updates in place and keeps other instances and all lead resources intact', () => {
-  const update = (packageModel as unknown as { updatePackageAppearance?: (group: Group, module: CircuitModule, descriptor: PartDefinition) => void }).updatePackageAppearance
+  const update = (packageModel as unknown as { updatePackageAppearance?: (group: Group, module: ComponentPose, descriptor: PartDefinition) => void }).updatePackageAppearance
   assert.equal(typeof update, 'function', 'package appearance has a dedicated in-place update')
   const descriptor = axialPart('resistor'), first = new Group(), second = new Group()
   addPackageModel(first, { id: 'R1', type: 'TEST', properties: { resistanceOhms: 330 } }, descriptor)
@@ -394,7 +394,7 @@ test('R/C property appearance updates in place and keeps other instances and all
 })
 
 test('generic capacitor marking updates capacitance and rating without changing its polarity or geometry', () => {
-  const update = (packageModel as unknown as { updatePackageAppearance?: (group: Group, module: CircuitModule, descriptor: PartDefinition) => void }).updatePackageAppearance
+  const update = (packageModel as unknown as { updatePackageAppearance?: (group: Group, module: ComponentPose, descriptor: PartDefinition) => void }).updatePackageAppearance
   assert.equal(typeof update, 'function')
   const descriptor = familyPart('radial-capacitor'); descriptor.package.polarized = true
   const model = new Group(); addPackageModel(model, { id: 'C1', type: 'TEST', properties: { capacitanceFarads: 47e-6, voltageRatingVolts: 25 } }, descriptor)

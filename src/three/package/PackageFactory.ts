@@ -1,6 +1,6 @@
 import { BoxGeometry, CircleGeometry, CylinderGeometry, ExtrudeGeometry, Group, LatheGeometry, Mesh, MeshStandardMaterial, PlaneGeometry, Shape, SphereGeometry, Vector2, Vector3, type BufferGeometry } from 'three'
 import { MM_TO_WORLD, type PartDefinition } from '../../data/partCatalog'
-import type { CircuitModule } from '../../types/circuit'
+import type { ComponentVisual } from '../scene/SceneContent'
 import { createFormedLeadGeometry } from './LeadGeometry'
 import { createCeramicMaterial, createDiodeMaterial, createElectrolyticSleeveMaterial, createLedLensMaterial, createPackageBodyMaterial, createPackageMaterials, createResistorMaterial, createZenerGlassMaterial } from './PackageMaterials'
 import { createPackageMarking, shortPackageCode } from './PackageMarking'
@@ -16,7 +16,7 @@ import { addDisplayPackageModel } from './DisplayPackageModels'
 import { addBuzzerPackageModel } from './BuzzerPackageModels'
 import { stabilizeThinSurface } from '../StudioEnvironment'
 
-export function addPackageModel(group: Group, module: CircuitModule, part: PartDefinition) {
+export function addPackageModel(group: Group, module: ComponentVisual, part: PartDefinition) {
   const pkg = part.package, mm = MM_TO_WORLD
   const [w, h, d] = [pkg.bodyMm.x * mm, pkg.bodyMm.y * mm, pkg.bodyMm.z * mm]
   const bottom = pkg.standoffMm * mm, top = bottom + h

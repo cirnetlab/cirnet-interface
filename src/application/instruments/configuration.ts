@@ -43,6 +43,5 @@ export function buildPreRunConfiguration(draft:RequestedRunConfiguration,caps:Pu
  if(draft.generators.length)configuration.generator_config=draft.generators
  for(const vector of draft.testVectors)parseLab('TestVector',vector)
  if(draft.testVectors.length)configuration.test_vectors=draft.testVectors
- parseLab('ExperimentCreate',{station_id:caps.station_id,...configuration})
  return freeze(JSON.parse(JSON.stringify(configuration)) as PreRunConfiguration)
 }

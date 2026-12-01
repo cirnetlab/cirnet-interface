@@ -1,96 +1,123 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createPinia, setActivePinia } from 'pinia'
-import { nextTick, ref } from 'vue'
+import { defineComponent, h, nextTick, shallowRef } from 'vue'
 import type { Plugin } from 'esbuild'
 import { useWorkspaceStore } from '../../src/stores/workbench/workspace'
-import { useCircuitStore } from '../../src/stores/documents/circuit'
-import { loadSfc, mountSfc } from '../helpers/vueSfc'
+import { useUiStore } from '../../src/stores/workbench/ui'
+import { createSceneManager } from '../../src/three/scene/SceneManager'
+import type { NativeAssembly } from '../../src/components/workbench/execution/nativeDesign'
+import { dispatch, loadSfc, mountSfc } from '../helpers/vueSfc'
 
-// This checks the compiled production SFC's watcher/intent bridge. Browser
-// suites provide rendering evidence; these renderer/editor doubles only expose
-// the order and number of calls crossing the UI boundary.
-test('camera UI bridge applies each zoom intent once, preserves Area on readback and retires stale requests', async () => {
-  const globals = ['window', 'document', 'MutationObserver', '__cameraUiTest'] as const
+interface ViewportCommands { zoomIn(): void; zoomOut(): void; fit(): void; focus(): void }
+
+test('native assembly camera reads measurements without replaying intents and applies each footer command once', async context => {
+  const globals = ['window', 'document', '__nativeCameraTest'] as const
   const saved = globals.map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const)
   Object.defineProperty(globalThis, 'window', { configurable: true, value: { devicePixelRatio: 1 } })
   Object.defineProperty(globalThis, 'document', { configurable: true, value: Object.assign(new EventTarget(), { hidden: false }) })
-  Object.defineProperty(globalThis, 'MutationObserver', { configurable: true, value: class { observe() {} disconnect() {} } })
-  const pinia = createPinia(); setActivePinia(pinia)
-  const workspace = useWorkspaceStore(), circuit = useCircuitStore(), events: string[] = []
-  const publish = { current: (_snapshot: { zoom: number; minZoom: number; maxZoom: number }) => {} }
-  const snapshot = (zoom: number) => ({ zoom, minZoom: 50, maxZoom: 1000 })
-  const editor = {
-    cancel() { events.push('cancel'); workspace.cancelZoomArea() }, sync() { events.push('sync') }, updatePorts() {},
-    dragging: ref(null), hoveredHandle: ref(null), hoveredControl: ref(null), controlHint: ref(''), ports: ref([]),
-    zoomAreaRect: ref(null), marqueeRect: ref(null),
-    wireRouting: { editing: ref(false), hint: ref('') },
-    selectionCommands: { contextMenuState: ref(null), duplicatePreviewState: ref({ active: false }), movePreviewState: ref({ active: false }) },
-  }
+  context.after(() => {
+    for (const [key, descriptor] of saved) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor)
+      else Reflect.deleteProperty(globalThis, key)
+    }
+  })
+
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  const workspace = useWorkspaceStore()
+  useUiStore().selectEditor('3d')
+  const events: string[] = []
+  type Snapshot = { zoom: number; minZoom: number; maxZoom: number }
+  let readback: (snapshot: Snapshot) => void = () => assert.fail('Scene navigation callback was not installed')
+  let measuredZoom = 100
+  const report = (zoom: number) => { measuredZoom = zoom; readback({ zoom, minZoom: 50, maxZoom: 1000 }) }
   const controller = {
-    setZoom(zoom: number) { events.push('zoom:' + zoom); publish.current(snapshot(zoom)) },
-    fitCircuit() { events.push('fit-pose'); publish.current(snapshot(100)) },
-    setShowPins() {}, setSimulationStates() {}, suspend() {}, requestRender() {}, resize() {},
+    setZoom(zoom: number) { events.push('zoom:' + zoom); report(zoom) },
+    zoomPercent: () => measuredZoom,
+    fitCircuit() { events.push('fit-pose'); report(100); return true },
+    showAssemblyPlacements() {}, setAssemblyGizmo() {}, syncAssemblyWires() {}, highlightAssemblyWires() {},
+    clearWireDrawing() {}, clearWireDuplicate() {}, setWireDrawingActive() {}, suspend() {}, resize() {},
     dispose() { events.push('dispose') },
   }
-  Object.defineProperty(globalThis, '__cameraUiTest', { configurable: true, value: {
-    editor,
-    createSceneManager(options: { onNavigationChange: typeof publish.current }) {
-      publish.current = options.onNavigationChange
-      publish.current(snapshot(100))
+  Object.defineProperty(globalThis, '__nativeCameraTest', { configurable: true, value: {
+    createSceneManager(options: { onNavigationChange: typeof readback }) {
+      readback = options.onNavigationChange
       return controller
     },
   } })
-  const plugin: Plugin = { name: 'camera-ui-boundaries', setup(build) {
-    build.onResolve({ filter: /^three$|\/three\/scene\/SceneManager$|\/composables\/editor\/useCircuitEditor$|\/composables\/workbench\/frameTasks$|WorkspaceNavigator\.vue$|WireOptions\.vue$|WireContextMenu\.vue$/ }, args => ({ path: args.path, namespace: 'camera-ui-boundary' }))
-    build.onLoad({ filter: /.*/, namespace: 'camera-ui-boundary' }, args => {
-      const contents = args.path === 'three' ? 'export const PCFSoftShadowMap=2; export class WebGLRenderer { shadowMap={};setPixelRatio(){}dispose(){} }'
-        : args.path.endsWith('/SceneManager') ? 'export const createSceneManager=globalThis.__cameraUiTest.createSceneManager'
-          : args.path.endsWith('/useCircuitEditor') ? 'export const useCircuitEditor=()=>globalThis.__cameraUiTest.editor'
-            : args.path.endsWith('/frameTasks') ? 'export const observeElementSize=()=>({disconnect(){}})'
-              : 'export default {render(){return null}}'
-      return { contents, loader: 'js' }
+  const plugin: Plugin = { name: 'native-camera-boundaries', setup(build) {
+    build.onResolve({ filter: /^three$/ }, args => args.importer.endsWith('NativeAssemblyEditor.vue')
+      ? { path: 'renderer', namespace: 'test-scene' } : undefined)
+    build.onResolve({ filter: /\/three\/scene\/SceneManager$|\/workbench\/frameTasks$/ },
+      args => ({ path: args.path, namespace: 'test-scene' }))
+    build.onLoad({ filter: /.*/, namespace: 'test-scene' }, args => {
+      if (args.path === 'renderer') return { resolveDir: process.cwd(), contents:
+        'export { Euler, Matrix4, Quaternion, Vector3 } from "three"; export class WebGLRenderer {setPixelRatio(){}}' }
+      if (args.path.endsWith('/SceneManager')) return { contents:
+        'export const createSceneManager=globalThis.__nativeCameraTest.createSceneManager' }
+      return { contents: 'export function observeElementSize(el,resize){resize(1000,600);resize(1100,600);return {disconnect(){}}}' }
     })
   } }
-  let view: ReturnType<typeof mountSfc> | undefined
-  try {
-    workspace.setZoom(400)
-    view = mountSfc(await loadSfc('components/workbench/CircuitWorkspace3D.vue', [plugin]), pinia, null, element => Object.assign(element, {
-      closest() { return null }, getBoundingClientRect() { return { left: 0, top: 0, width: 1000, height: 600 } },
-    }))
-    assert.equal(workspace.zoomAppliedRequest, workspace.zoomRequest)
-    assert.equal(events.some(event => event.startsWith('zoom:')), false, 'a request from an earlier component lifetime cannot replay at mount')
-    events.length = 0
-    workspace.toggleZoomArea()
-    publish.current(snapshot(1432.125))
-    await nextTick()
-    assert.equal(workspace.zoomAreaActive, true)
-    assert.deepEqual(events, [], 'readback must neither cancel gestures nor issue camera commands')
-    for (let i = 0; i < 100; i++) publish.current(snapshot(800.125 - i * .5))
-    await nextTick()
-    assert.equal(workspace.zoom, 750.625)
-    assert.equal(workspace.zoomAreaActive, true)
-    assert.deepEqual(events, [], 'continuous wheel measurements cannot echo into zoom intents or cancel Area')
-    workspace.setZoom(512.125)
-    assert.deepEqual(events, ['cancel', 'sync', 'zoom:512.125'])
-    assert.equal(workspace.zoom, 512.125)
-    assert.equal(workspace.zoomAppliedRequest, workspace.zoomRequest)
-    await nextTick()
-    assert.deepEqual(events, ['cancel', 'sync', 'zoom:512.125'], 'the measured callback cannot echo into another command')
-    events.length = 0
-    workspace.fitEntireCircuit()
-    assert.deepEqual(events, ['cancel', 'sync', 'fit-pose'])
-    assert.equal(workspace.zoom, 100)
-    events.length = 0
-    circuit.createDraft('Next camera document')
-    await nextTick()
-    assert.deepEqual(events, [], 'document changes cannot replay an earlier zoom or Fit request')
-    view.app.unmount(); view = undefined
-    publish.current(snapshot(777))
-    assert.equal(workspace.zoom, 100, 'late callbacks from a disposed workspace cannot overwrite current UI readback')
-    assert.equal(workspace.zoomAppliedRequest, workspace.zoomRequest)
-  } finally {
-    view?.app.unmount()
-    for (const [key, descriptor] of saved) if (descriptor) Object.defineProperty(globalThis, key, descriptor); else Reflect.deleteProperty(globalThis, key)
-  }
+  const Assembly = await loadSfc('components/workbench/execution/NativeAssemblyEditor.vue', [plugin])
+  const Footer = await loadSfc('components/workbench/execution/SimulationStatusBar.vue')
+  const design = shallowRef<NativeAssembly>({ kind: 'assembly', placements: [] })
+  const viewport = shallowRef<ViewportCommands>()
+  const host = defineComponent({ setup() {
+    return () => [
+      h(Assembly, { design: design.value, disabled: false, schematics: [], wiringSchematic: '',
+        ref: (value: unknown) => { viewport.value = value as ViewportCommands | undefined } }),
+      h(Footer, { viewport: viewport.value && { ...viewport.value, hasContent: true } }),
+    ]
+  } })
+  workspace.setZoom(400)
+  const view = mountSfc(host, pinia)
+  let mounted = true
+  context.after(() => { if (mounted) view.app.unmount() })
+  await nextTick()
+  assert.deepEqual(events, ['fit-pose'], 'initial framing runs once without replaying a previous zoom intent')
+  events.length = 0
+
+  workspace.toggleZoomArea()
+  for (let index = 0; index < 100; index++) report(220.125 - index * .5)
+  await nextTick()
+  assert.equal(workspace.zoom, 170.625)
+  assert.equal(workspace.zoomAreaActive, true)
+  assert.deepEqual(events, [])
+
+  dispatch(view.find('button', 'aria-label', 'Zoom In'), 'onClick')
+  await nextTick()
+  assert.deepEqual(events, ['zoom:180.625'])
+  assert.equal(workspace.zoom, 180.625)
+  assert.equal(workspace.zoomAreaActive, false)
+
+  dispatch(view.find('button', 'aria-label', 'Zoom Out'), 'onClick')
+  dispatch(view.find('button', 'aria-label', 'Zoom To View Entire Circuit'), 'onClick')
+  await nextTick()
+  assert.deepEqual(events, ['zoom:180.625', 'zoom:170.625', 'fit-pose'])
+  assert.equal(workspace.zoom, 100)
+  design.value = { kind: 'assembly', placements: [] }
+  await nextTick()
+  assert.equal(events.length, 3, 'a new committed assembly does not replay the earlier camera action')
+  view.app.unmount()
+  mounted = false
+  assert.equal(events.at(-1), 'dispose')
+})
+
+test('the disposed native scene ignores later navigation requests', () => {
+  let measured = 0, disposed = 0
+  const scene = createSceneManager({
+    renderer: { setSize() {}, render() {}, dispose() { disposed++ } },
+    onNavigationChange: () => measured++, requestFrame: () => 1, cancelFrame() {},
+  })
+  scene.resize(900, 480)
+  scene.setZoom(200)
+  assert.ok(measured > 0)
+  const current = measured
+  scene.dispose()
+  scene.resize(1000, 600)
+  scene.setZoom(250)
+  scene.fitCircuit()
+  assert.equal(measured, current)
+  assert.equal(disposed, 1)
 })

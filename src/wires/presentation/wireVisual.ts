@@ -1,4 +1,4 @@
-import type { CircuitConnection, CircuitModule, WireControlPoint, WireIdentity, WireVisual } from '../../types/circuit'
+import type { WirePresentation, ComponentPose, WireControlPoint, WireIdentity, WireVisual } from '../../types/circuit'
 import { parseStructural } from '../../contracts/structural'
 import { NEW_WIRE_DIAMETER } from './wireAppearance'
 
@@ -13,7 +13,7 @@ export const defaultWireVisual = (): WireVisual => ({ version: 1, color: '#71b3c
 const legacyWireVisual = (): WireVisual => ({ ...defaultWireVisual(), thickness: .036 })
 const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
 
-function validate(value: unknown, modules?: CircuitModule[]): void {
+function validate(value: unknown, modules?: ComponentPose[]): void {
   const invalid = () => { throw new Error('Invalid wire visual routing data.') }
   if (!object(value) || !Number.isInteger(value.version) || (value.version as number) < 1) return invalid()
   if (value.version !== 1) return // Preserve future visual namespaces, render with a fallback.
@@ -23,10 +23,10 @@ function validate(value: unknown, modules?: CircuitModule[]): void {
     if (point.space === 'module' && modules && !modules.some(module => module.id === point.moduleId)) return invalid()
   }
 }
-export function validateWireVisual(value: unknown, modules: CircuitModule[]): void { validate(value, modules) }
+export function validateWireVisual(value: unknown, modules: ComponentPose[]): void { validate(value, modules) }
 export function copyControlPoint(point: WireControlPoint): WireControlPoint { return { ...point, position: { ...point.position } } }
 export function copyWireVisual(value: WireVisual): WireVisual { return { ...value, controlPoints: value.controlPoints.map(copyControlPoint) } }
-export function readWireVisual(connection: CircuitConnection): WireVisual {
+export function readWireVisual(connection: WirePresentation): WireVisual {
   const value = connection.metadata?.wireVisual
   try {
     validate(value)

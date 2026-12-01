@@ -2,13 +2,13 @@ import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {Color,InstancedMesh,Mesh,MeshBasicMaterial,Vector3} from 'three'
 import {createSceneManager,type WireEditPick} from '../../src/three/scene/SceneManager'
-import type {CircuitGraph} from '../../src/types/circuit'
-const graph:CircuitGraph={schema_version:'1.0',circuit_id:'idle-hover',modules:[{id:'BB',type:'BREADBOARD_100',position:{x:0,y:0,z:4}},{id:'C',type:'CLOCK',position:{x:-2,y:0,z:0}},{id:'L',type:'LED',position:{x:2,y:0,z:0}}],connections:[{source:'C.OUT',destination:'L.IN'}]}
+import type { RenderFixture } from '../helpers/renderFixture'
+const graph:RenderFixture={components:[{id:'BB',type:'BREADBOARD_100',position:{x:0,y:0,z:4}},{id:'C',type:'CLOCK',position:{x:-2,y:0,z:0}},{id:'L',type:'LED',position:{x:2,y:0,z:0}}],wires:[{source:'C.OUT',destination:'L.IN'}]}
 function setup(document=graph){
  let next=0,renders=0;const frames=new Map<number,FrameRequestCallback>()
  const manager=createSceneManager({renderer:{setSize(){},render(){renders++},dispose(){}},requestFrame(cb){frames.set(++next,cb);return next},cancelFrame(id){frames.delete(id)}})
  const flush=()=>{const batch=[...frames];frames.clear();for(const[,cb]of batch)cb(0)}
- manager.resize(1000,700);manager.syncGraph(document);flush()
+ manager.resize(1000,700);manager.syncScene(document.components, document.wires);flush()
  return{manager,frames,flush,renders:()=>renders}
 }
 test('idle hover and leave events do not submit twenty unchanged scene draws',()=>{
@@ -20,7 +20,7 @@ test('idle hover and leave events do not submit twenty unchanged scene draws',()
  }finally{h.manager.dispose()}
 })
 test('wire hover enters and exits visibly while repeated identity produces no draws',()=>{
- const h=setup(),wire=graph.connections[0],geometry=(h.manager.wires.children[0]as Mesh).geometry
+ const h=setup(),wire=graph.wires[0],geometry=(h.manager.wires.children[0]as Mesh).geometry
  try{
   const n=h.renders();h.manager.hoverWire(wire);assert.equal(h.frames.size,1);h.flush();assert.equal(h.renders(),n+1)
   assert.equal(h.manager.scene.getObjectByName('wire-hover-outline')?.visible,true)
@@ -58,7 +58,7 @@ test('idle hover preserves the already pending graph and camera frame',()=>{
  const h=setup()
  try{
   const before=h.renders(),camera=h.manager.camera.position.clone()
-  h.manager.syncGraph({...graph,modules:graph.modules.map(m=>m.id==='C'?{...m,position:{x:-3,y:0,z:0}}:m)});h.manager.pan(.5,0)
+  h.manager.syncScene(graph.components.map(m=>m.id==='C'?{...m,position:{x:-3,y:0,z:0}}:m), graph.wires);h.manager.pan(.5,0)
   const ids=[...h.frames.keys()];assert.equal(ids.length,1)
   const pendingCamera=h.manager.camera.position.toArray()
   h.manager.hoverEndpoint(null);h.manager.hoverGizmo(0,0);h.manager.hoverWire(null);h.manager.clearGizmoHover();h.manager.hoverWireEdit(null)
@@ -68,8 +68,8 @@ test('idle hover preserves the already pending graph and camera frame',()=>{
  }finally{h.manager.dispose()}
 })
 function wireEditSetup(){
-  const document:CircuitGraph={...graph,connections:[{...graph.connections[0],metadata:{wireVisual:{version:1,color:'#71b3ce',routeMode:'FREE',thickness:.036,height:.03,controlPoints:[{space:'world',position:{x:-1,y:.36,z:1}},{space:'world',position:{x:1,y:.36,z:1}}]}}}]}
-  const h=setup(document),wire=document.connections[0]
+  const document:RenderFixture={...graph,wires:[{...graph.wires[0],metadata:{wireVisual:{version:1,color:'#71b3ce',routeMode:'FREE',thickness:.036,height:.03,controlPoints:[{space:'world',position:{x:-1,y:.36,z:1}},{space:'world',position:{x:1,y:.36,z:1}}]}}}]}
+  const h=setup(document),wire=document.wires[0]
   h.manager.highlight(null,wire);h.flush()
   const route=h.manager.wireRoute(wire)!,segments=route.segments.filter(segment=>segment.editable)
   assert.equal(route.handles.length,2);assert.ok(segments.length>=2)

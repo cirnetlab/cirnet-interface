@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
-import type { CircuitModule } from '../../types/circuit'
+import type { ComponentPose } from '../../types/circuit'
 import { componentDesignTransition, type PartDefinition } from '../../data/partCatalog'
 import type { ComponentParameter } from '../../data/componentParameters'
 import { validParameterValue } from '../../data/componentParameters'
 import { engineeringInput, fiveBandResistorCode, normalizeComponentProperties, parseEngineeringQuantity, type EngineeringUnit } from '../../data/componentProperties'
-const props = defineProps<{ module?: CircuitModule; type?: string; properties?: Record<string, unknown>; contextKey?: string | number; descriptor: PartDefinition }>()
+const props = defineProps<{ module?: ComponentPose; type?: string; properties?: Record<string, unknown>; contextKey?: string | number; descriptor: PartDefinition }>()
 const emit = defineEmits<{ update: [properties: Record<string, unknown>] }>()
 const type = computed(() => props.type ?? props.module?.type ?? props.descriptor.editorType)
 const source = computed(() => props.properties ?? props.module?.properties)

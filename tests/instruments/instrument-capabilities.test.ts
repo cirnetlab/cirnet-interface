@@ -6,7 +6,8 @@ import { configureApiClient } from '../../src/services/api/client'
 import { useStationStore } from '../../src/stores/lab/station'
 import { useExperimentStore } from '../../src/stores/lab/experiment'
 import { useInstrumentStore } from '../../src/stores/lab/instrument'
-import { useCircuitStore } from '../../src/stores/documents/circuit'
+import { useNativeWorkbench } from '../../src/composables/workbench/useNativeWorkbench'
+import { projection } from '../application/nativeProjectFixtures'
 import { isStationDescriptor } from '../../src/types/station'
 import { parseLab } from '../../src/types/labValidation'
 import { loadSfc, mountSfc, dispatch } from '../helpers/vueSfc'
@@ -103,7 +104,11 @@ test('optional generator profile limits reject invalid configuration before disp
   capabilities.instrument_capabilities.generator = { channels: 2, runtime_reconfiguration_supported: true, supported_waveforms: ['SINE', 'SQUARE'],
     frequency_min_hz: 100, frequency_max_hz: 2000, amplitude_max_vpp: 2, offset_min_v: -1, offset_max_v: 1 }
   station.setStations([{ ...stationFixture(), capabilities: structuredClone(capabilities) }])
-  const circuit = useCircuitStore(); circuit.createDraft(); const before = circuit.snapshot(), history = circuit.past.length
+  const native = useNativeWorkbench(), drawing = { kind: 'schematic' as const, sheets: [], symbols: [], points: [], wires: [] }
+  const saved = { documentId: 'd1', revision: 2, graph: projection() }
+  let edits = 0
+  native.selectSavedCircuit(saved)
+  native.setSchematic('main', drawing, () => { edits++ })
   const bodies: unknown[] = []
   configureApiClient({fetcher:instrumentFetcher(bodies)})
   for (const [field, value] of [['frequency', 99], ['frequency', 2001], ['amplitude', 2.1], ['offset', -1.1], ['offset', 1.1], ['waveform', 'Triangle']] as const) {
@@ -114,7 +119,9 @@ test('optional generator profile limits reject invalid configuration before disp
   assert.equal(bodies.length, 0)
   await instrument.configureGenerator('e1', 2, true)
   assert.deepEqual(bodies, [{configuration: {channel: 2,waveform:'SQUARE',frequency_hz:1000,amplitude_vpp:1,offset_v:0,phase_degrees:0,enabled:true}}])
-  assert.equal(circuit.snapshot(), before); assert.equal(circuit.past.length, history)
+  assert.deepEqual(native.savedCircuit.value, saved)
+  assert.equal(native.nativeSchematic.value, drawing)
+  assert.equal(edits, 0)
 })
 
 test('absent profile limits do not invent ratings and invalid numeric configuration still fails', async () => {

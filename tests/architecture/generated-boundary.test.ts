@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { parseLab } from '../../src/types/labValidation'
-import { parseCircuitFile } from '../../src/services/files/circuitFile'
+import { parseDocumentJson } from '../../src/domain/document/json'
 import { parseMemoryImage } from '../../src/services/files/memoryImage'
 import type { CaptureMetadata } from '../../src/types/lab'
 import { ApiError, createApiClient } from '../../src/services/api/client'
@@ -10,14 +10,17 @@ import type { ValidationProfile } from '../../src/contracts/validation'
 import conformance from '@cirnet/contracts/fixtures/conformance.json' with { type: 'json' }
 import diagnostics from '@cirnet/contracts/fixtures/diagnostics.json' with { type: 'json' }
 
-const graph = (number: string, location = 'metadata') => location === 'metadata'
-  ? `{"schema_version":"1.0","circuit_id":"precision","modules":[],"connections":[],"metadata":{"value":${number}}}`
-  : `{"schema_version":"1.0","circuit_id":"precision","modules":[{"id":"L","type":"LED","position":{"x":${number}}}],"connections":[]}`
+const graph = {
+  schema_version: '1.3', circuit_id: 'canonical', instances: [], nets: [],
+  provenance: {
+    kind: 'native', project_id: 'p', schematic_id: 'main', manifest_sha256: 'a'.repeat(64),
+    resources: [{ id: 'main', kind: 'schematic', sha256: 'b'.repeat(64) }],
+  },
+}
 
 test('shared canonical diagnostics preserve code, JSON Pointer and profile',()=>{
   for(const item of diagnostics.cases) {
     const name=item.contract as keyof ContractMap,profile=item.profile as ValidationProfile
-    if(item.valid){assert.deepEqual(parseLab(name,item.value,profile),item.value);continue}
     assert.throws(()=>parseLab(name,item.value,profile),(error:unknown)=>{
       const issues=(error as {issues?:{code:string;path:string;profile:string}[]}).issues
       return !!issues?.some(issue=>issue.code===item.issue?.code&&issue.path===item.issue.path&&issue.profile===profile)
@@ -25,29 +28,30 @@ test('shared canonical diagnostics preserve code, JSON Pointer and profile',()=>
   }
 })
 
-test('editor import rejects numeric schema versions without coercion', () => {
-  assert.throws(() => parseCircuitFile('{"schema_version":1.1,"circuit_id":"numeric-version","modules":[],"connections":[]}'))
-})
-
-test('editor import rejects integer literals whose value would be rounded by JSON.parse', () => {
-  for (const literal of ['9007199254740993', '-9007199254740993', '9007199254740993e0', '9007199254740993.0']) {
-    for (const location of ['metadata', 'position']) assert.throws(() => parseCircuitFile(graph(literal, location)), /precision|represent|integer/i)
+test('canonical exchange rejects numerical and retired schema versions', () => {
+  for (const schema_version of [1.3, '1.0', '1.1', '1.2']) {
+    assert.throws(() => parseLab('CircuitGraphV13', { ...graph, schema_version }, 'editor'))
   }
-  const safe = parseCircuitFile(graph('9007199254740991'))
-  assert.equal(safe.metadata?.value, 9007199254740991)
 })
 
-test('editor import preserves decimal values and finite extreme floating rotation', () => {
-  const value = parseCircuitFile('{"schema_version":"1.0","circuit_id":"finite","modules":[{"id":"L","type":"LED","rotation":1.7976931348623157e308,"position":{"x":0.125}}],"connections":[]}')
-  assert.equal(value.modules[0].rotation, Number.MAX_VALUE)
-  assert.equal(value.modules[0].position?.x, 0.125)
-  assert.throws(() => parseCircuitFile(graph('1e309', 'position')))
+test('editor parsing rejects integer literals that would round', () => {
+  for (const literal of ['9007199254740993', '-9007199254740993', '9007199254740993e0', '9007199254740993.0']) {
+    assert.throws(() => parseDocumentJson('{"value":' + literal + '}'), /precision|represent|integer/i)
+  }
+  assert.deepEqual(parseDocumentJson('{"value":9007199254740991}'), { value: 9007199254740991 })
 })
 
-test('generated graph validation preserves opaque extensions while enforcing mount conditionals', () => {
-  const input = { schema_version: '1.0', circuit_id: 'opaque', modules: [{ id: 'U', type: 'future', extension: { revision: 2 } }], connections: [], metadata: { futureVisual: { version: 12 } } }
-  assert.deepEqual(parseLab('CircuitGraph', input), input)
-  assert.throws(() => parseLab('CircuitGraph', { ...input, modules: [{ id: 'U', type: 'future', mount: {}, position: { x: 1 } }] }))
+test('editor parsing preserves exact decimal coordinates and rejects overflow', () => {
+  assert.deepEqual(parseDocumentJson('{"position_mm":[0.125,0,0]}'), { position_mm: [0.125, 0, 0] })
+  assert.throws(() => parseDocumentJson('{"position_mm":[1e309,0,0]}'))
+})
+
+test('generated exchange validation preserves opaque extensions and rejects unresolved references', () => {
+  const input = { ...graph, extensions_json: '{"future":{"revision":2}}' }
+  assert.deepEqual(parseLab('CircuitGraphV13', input, 'editor'), input)
+  assert.throws(() => parseLab('CircuitGraphV13', {
+    ...input, nets: [{ id: 'signal', terminals: [{ instance: 'missing', port: 'OUT' }] }],
+  }, 'editor'))
 })
 
 test('canonical wire visual validation preserves legacy point extension fields', () => {

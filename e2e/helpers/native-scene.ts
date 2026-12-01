@@ -10,7 +10,7 @@ import { parseStructural } from '../../src/contracts/structural'
 interface NativeSceneProbe { scene: Object3D; camera: Camera; frames: number; trustedPointerDowns: number; trustedContextMenus: number;memory:{geometries:number;textures:number}; target?: number[] }
 type ProbedCanvas = HTMLCanvasElement & { nativeSceneProbe?: NativeSceneProbe }
 const topologies=JSON.parse(readFileSync(require.resolve('@cirnet/contracts/data/breadboardTopologies.json'),'utf8')) as {profiles:BreadboardTopology[]}
-export const workspaceCanvas = (page: Page) => page.getByLabel('Three-dimensional circuit workspace', { exact: true })
+export const workspaceCanvas = (page: Page) => page.getByLabel(/^(Assembly placement origins|Three-dimensional circuit workspace)$/)
 
 /** Observe Three's own devtools event and every original native render. This
  * test probe supplies coordinates only; all edits use the actual pointer UI. */
@@ -43,7 +43,7 @@ export async function observeNativeScene(page: Page) {
       const value: unknown = (event as CustomEvent<unknown>).detail
       if (!isRenderer(value)) return
       const renderer = value, canvas = renderer.domElement as ProbedCanvas
-      if (canvas.getAttribute('aria-label') !== 'Three-dimensional circuit workspace') return
+      if (!['Assembly placement origins', 'Three-dimensional circuit workspace'].includes(canvas.getAttribute('aria-label') ?? '')) return
       const original = renderer.render.bind(renderer)
       let trustedPointerDowns = 0, trustedContextMenus = 0
       const observedCameras = new WeakSet<Camera>()
@@ -119,6 +119,41 @@ export async function projectModuleCenter(page: Page, id: string) {
     const point = model.getWorldPosition(model.position.clone()).project(probe.camera), rect = canvas.getBoundingClientRect()
     return { x: rect.left + (point.x + 1) * rect.width / 2, y: rect.top + (1 - point.y) * rect.height / 2 }
   }, id)
+}
+
+export async function projectAssemblyBody(page: Page, id: string) {
+  return workspaceCanvas(page).evaluate((element, id) => {
+    const canvas = element as ProbedCanvas, probe = canvas.nativeSceneProbe
+    if (!probe) throw new Error('The actual scene probe is unavailable.')
+    const placement = probe.scene.getObjectByName('native-assembly')?.children.find(
+      child => child.userData.assemblyId === id,
+    )
+    const body = placement?.getObjectByName('package-body') as Mesh | undefined
+    if (!body?.geometry) throw new Error('The assembly package body is unavailable.')
+    body.geometry.computeBoundingBox()
+    const center = body.geometry.boundingBox!.getCenter(body.position.clone())
+    const point = body.localToWorld(center).project(probe.camera)
+    const rect = canvas.getBoundingClientRect()
+    return { x: rect.left + (point.x + 1) * rect.width / 2, y: rect.top + (1 - point.y) * rect.height / 2 }
+  }, id)
+}
+
+export async function projectAssemblyJumper(page: Page) {
+  return workspaceCanvas(page).evaluate(element => {
+    const canvas = element as ProbedCanvas, probe = canvas.nativeSceneProbe
+    if (!probe) throw new Error('The actual scene probe is unavailable.')
+    const wire = probe.scene.getObjectByName('committed-wires')?.children.find(
+      child => child.userData.kind === 'wire',
+    )
+    const trace = wire?.children[0] as Mesh | undefined
+    const positions = trace?.geometry.getAttribute('position')
+    if (!trace || !positions?.count) throw new Error('The committed jumper route is unavailable.')
+    const index = Math.floor(positions.count / 2)
+    const point = trace.position.clone().set(positions.getX(index), positions.getY(index), positions.getZ(index))
+    trace.localToWorld(point).project(probe.camera)
+    const rect = canvas.getBoundingClientRect()
+    return { x: rect.left + (point.x + 1) * rect.width / 2, y: rect.top + (1 - point.y) * rect.height / 2 }
+  })
 }
 
 export async function nativeComponentBody(page:Page,id:string){

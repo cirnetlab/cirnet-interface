@@ -1,15 +1,15 @@
-import type { CircuitModule } from '../../types/circuit'
+import type { ComponentPose } from '../../types/circuit'
 import { moduleLocalToWorld, worldToModuleLocal } from '../../electrical/mounting/modulePose'
 
 const yaw = (degrees = 0) => ((degrees % 360) + 360) % 360
-const associatedBoard = (module: CircuitModule) => module.type === 'LABEL' && typeof module.properties?.boardId === 'string' ? module.properties.boardId : undefined
-const samePose = (left: CircuitModule, right: CircuitModule) => yaw(left.rotation) === yaw(right.rotation)
+const associatedBoard = (module: ComponentPose) => module.type === 'LABEL' && typeof module.properties?.boardId === 'string' ? module.properties.boardId : undefined
+const samePose = (left: ComponentPose, right: ComponentPose) => yaw(left.rotation) === yaw(right.rotation)
   && (['x', 'y', 'z'] as const).every(axis => (left.position?.[axis] ?? 0) === (right.position?.[axis] ?? 0))
 
 /** A board association is visual context, never a second stored label pose.
  * Derive the transformed world pose from the previous graph so a group move
  * that already includes the label cannot apply the board transform twice. */
-export function synchronizeLabelBoardPoses(before: CircuitModule[], after: CircuitModule[]): CircuitModule[] {
+export function synchronizeLabelBoardPoses(before: ComponentPose[], after: ComponentPose[]): ComponentPose[] {
   if (!after.some(module => associatedBoard(module))) return after
   const previous = new Map(before.map(module => [module.id, module])), next = new Map(after.map(module => [module.id, module]))
   return after.map(module => {
@@ -28,7 +28,7 @@ export function synchronizeLabelBoardPoses(before: CircuitModule[], after: Circu
 }
 
 /** Copy association IDs only; all pose conversion remains in the copy command. */
-export function remapLabelBoardReference(module: CircuitModule, owners: ReadonlyMap<string, string>): CircuitModule {
+export function remapLabelBoardReference(module: ComponentPose, owners: ReadonlyMap<string, string>): ComponentPose {
   const boardId = associatedBoard(module), mapped = boardId && owners.get(boardId)
   return mapped && mapped !== boardId ? { ...module, properties: { ...module.properties, boardId: mapped } } : module
 }

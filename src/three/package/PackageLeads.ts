@@ -1,7 +1,7 @@
 import { Box3, Group, Mesh, Object3D, Vector3, type BufferGeometry } from 'three'
 import { readLeadProperties, type LeadProperties } from '../../data/leadProperties'
 import { MM_TO_WORLD, type PartDefinition } from '../../data/partCatalog'
-import type { CircuitModule } from '../../types/circuit'
+import type { ComponentAppearance } from '../scene/SceneContent'
 import { createFormedLeadGeometry } from './LeadGeometry'
 import { isFlexibleMount } from '../../electrical/mounting/flexibleGeometry'
 
@@ -73,7 +73,7 @@ function refreshLeadModelBounds(group: Group): void {
 }
 
 /** Replace only the two model-owned sweeps. Paint edits allocate no geometry. */
-export function updatePackageLeads(group: Group, module: CircuitModule, part: PartDefinition): void {
+export function updatePackageLeads(group: Group, module: ComponentAppearance, part: PartDefinition): void {
   if (isFlexibleMount(module.mount)) return
   const state = editableModels.get(group)
   if (!state) return

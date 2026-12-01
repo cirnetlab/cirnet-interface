@@ -1,6 +1,6 @@
 import { BufferGeometry, CylinderGeometry, Float32BufferAttribute, Group, Mesh, MeshStandardMaterial, ShapeUtils, Vector2, Vector3 } from 'three'
 import { MM_TO_WORLD, type PartDefinition } from '../../data/partCatalog'
-import type { CircuitModule } from '../../types/circuit'
+import type { ComponentVisual } from '../scene/SceneContent'
 import { createPackageMarking, shortPackageCode } from './PackageMarking'
 
 interface MoldRing { y: number; outline: Vector2[] }
@@ -119,7 +119,7 @@ export function createMoldedTo92Body(w: number, h: number, d: number, bevel: num
 
 /** New shape revisions only. Historical descriptors retain their original
  * silhouettes; no title/model-name inference changes their physical identity. */
-export function addMoldedPackageModel(group: Group, _module: CircuitModule, part: PartDefinition): boolean {
+export function addMoldedPackageModel(group: Group, _module: ComponentVisual, part: PartDefinition): boolean {
   const pkg = part.package, shape = pkg.shape
   if (!shape || (shape.family !== 'dip' && shape.family !== 'to92')) return false
   const mm = MM_TO_WORLD, w = pkg.bodyMm.x * mm, h = pkg.bodyMm.y * mm, d = pkg.bodyMm.z * mm, bottom = pkg.standoffMm * mm

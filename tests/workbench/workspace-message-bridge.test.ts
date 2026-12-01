@@ -6,7 +6,7 @@ import { useWorkspaceMessages } from '../../src/composables/workbench/useWorkspa
 import { useWorkspaceMessageStore } from '../../src/stores/workbench/workspaceMessages'
 import { useWorkspaceStore } from '../../src/stores/workbench/workspace'
 import { useInstrumentStore } from '../../src/stores/lab/instrument'
-import { useCircuitStore } from '../../src/stores/documents/circuit'
+import { useNativeWorkbench } from '../../src/composables/workbench/useNativeWorkbench'
 import { useProjectStore } from '../../src/stores/documents/projects'
 import { useAuthStore } from '../../src/stores/auth'
 import { useUiStore } from '../../src/stores/workbench/ui'
@@ -20,16 +20,19 @@ function execution(id:string,state:ReturnType<typeof runningExperiment>['state']
 }
 
 function setup(){
- setActivePinia(createPinia());useAuthStore().acceptSession(sessionFixture('STUDENT'));useCircuitStore().createDraft()
+ setActivePinia(createPinia())
+ useAuthStore().acceptSession(sessionFixture('STUDENT'))
+ const native=useNativeWorkbench()
+ native.setSchematic('native-schematic-a', {kind:'schematic',sheets:[],symbols:[],points:[],wires:[]})
  const scope=effectScope();scope.run(()=>useWorkspaceMessages())
- return {scope,messages:useWorkspaceMessageStore(),workspace:useWorkspaceStore(),instrument:useInstrumentStore(),projects:useProjectStore(),auth:useAuthStore(),circuit:useCircuitStore()}
+ return {scope,messages:useWorkspaceMessageStore(),workspace:useWorkspaceStore(),instrument:useInstrumentStore(),projects:useProjectStore(),auth:useAuthStore(),native}
 }
 test('editor and project errors follow their actual source lifecycle and cleanup removes subscriptions',async()=>{
  const f=setup()
  f.workspace.editError='Invalid edit.';await nextTick();assert.equal(f.messages.current?.text,'Invalid edit.')
  f.workspace.editError='';await nextTick();assert.equal(f.messages.current,null)
- f.projects.saveState.error='Save conflict.';await nextTick();assert.equal(useWorkspaceMessageStore().current?.text,'Save conflict.')
- f.projects.saveState.error=null;await nextTick();assert.equal(f.messages.current,null)
+ f.projects.error='Save conflict.';await nextTick();assert.equal(useWorkspaceMessageStore().current?.text,'Save conflict.')
+ f.projects.error=null;await nextTick();assert.equal(f.messages.current,null)
  f.scope.stop();f.workspace.editError='After disposal.';await nextTick();assert.equal(f.messages.current,null)
 })
 test('one-way console bridging deduplicates messages and cannot republish an old principal entry',async()=>{
@@ -42,22 +45,23 @@ test('one-way console bridging deduplicates messages and cannot republish an old
   await nextTick();assert.equal(f.messages.current,null)
  }finally{f.scope.stop()}
 })
-test('draft-scoped file events disappear on New while active recovery failures remain session scoped',async()=>{
+test('switching native documents clears file events while Remote project failures stay session scoped',async()=>{
  const f=setup()
  try{
-  f.messages.publish('file','Opened private-file.json.');f.projects.saveState.recoveryError='Browser recovery storage is unavailable.'
-  await nextTick();f.circuit.createDraft();await nextTick()
-  assert.equal(f.messages.current?.text,'Browser recovery storage is unavailable.')
+  f.messages.publish('file','Opened private schematic.');f.projects.navigationError='Cannot load the Remote circuit.'
+  await nextTick();f.native.setSchematic('native-schematic-b',undefined);await nextTick()
+  assert.equal(f.messages.current?.text,'Cannot load the Remote circuit.')
+  assert.equal(f.messages.current?.window,'projects')
   assert.equal(f.messages.events.some(message=>message.source==='file'),false)
  }finally{f.scope.stop()}
 })
 
-test('queued console entries retain their originating draft while session entries survive New',async()=>{
+test('queued diagnostics respect their originating native document and retain session messages',async()=>{
  const f=setup()
  try{
   f.instrument.log('Old draft failure.','error',{scope:'draft'})
   f.instrument.log('Session diagnostic.','info',{scope:'session'})
-  f.circuit.createDraft();await nextTick()
+  f.native.setSchematic('native-schematic-b',undefined);await nextTick()
   assert.equal(f.messages.events.some(message=>message.text==='Old draft failure.'),false)
   assert.equal(f.messages.current?.text,'Session diagnostic.')
  }finally{f.scope.stop()}
@@ -75,14 +79,18 @@ test('resolved execution errors never turn back into console events in the same 
  }finally{f.scope.stop()}
 })
 
-test('a completed save cannot publish into a replacement principal scope',async()=>{
+test('a principal change discards pending and active Project Manager notifications',async()=>{
  const f=setup()
  try{
-  f.projects.saveState.phase='saving';await nextTick()
-  f.projects.saveState.phase='saved'
+  f.projects.error='Private save conflict.'
+  assert.equal(f.messages.current?.text,'Private save conflict.')
+  f.instrument.log('Prior account diagnostic.','error')
   f.auth.acceptSession(replacementSession('replacement'))
   await nextTick()
-  assert.equal(f.messages.current,null)
+  assert.equal(Boolean(f.messages.current),false)
+  assert.equal(f.messages.events.length,0)
+  f.projects.error='Current account error.'
+  assert.equal(f.messages.current?.text,'Current account error.')
  }finally{f.scope.stop()}
 })
 

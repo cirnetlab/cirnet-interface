@@ -91,7 +91,7 @@ test('LED has independent 5mm lens, 5.8mm flange and 8.7mm total sealed shell an
       assert.ok(bounds.min.y <= part.package.standoffMm * mm, 'internal posts meet feedthrough at bottom of shell')
     }
     applyPackageSimulation(group, { ledOn: true }); assert.equal(material.emissiveIntensity, .8)
-    updatePackageAppearance(group, { id: 'part', type: 'GENERIC_LED', properties: { color: '#00ff00' } }, part)
+    updatePackageAppearance(group, { properties: { color: '#00ff00' } }, part)
     assert.equal(material.emissive.getHexString(), '00ff00'); assert.notEqual(material.color.getHexString(), '00ff00')
     applyPackageSimulation(group, null); assert.equal(material.emissiveIntensity, 0)
   } finally { disposeObject(group) }
@@ -143,7 +143,7 @@ test('sealed LED initialization and paint edits preserve the selected sRGB hue w
     assert.ok(Math.abs(observed.h - expected.h) < 1e-6, 'dark resin retains the selected display-space hue')
     assert.equal(properties.color, '#3a78dc')
     const initial = material.color.getHexString()
-    updatePackageAppearance(group, { id: 'part', type: 'GENERIC_LED', properties }, part)
+    updatePackageAppearance(group, { properties }, part)
     assert.equal(material.color.getHexString(), initial, 'initial and updated resin share one mapping')
     assert.equal(material.emissiveIntensity, 0)
   } finally { disposeObject(group) }

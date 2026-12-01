@@ -1,14 +1,14 @@
-import type { CircuitConnection, WireIdentity, WireVisual } from '../../types/circuit'
+import type { WirePresentation, WireIdentity, WireVisual } from '../../types/circuit'
 import { solveWireRoute, type SolvedWireRoute, type WireRouteContext } from './wireRouting'
 import { readWireVisual, wireKey } from '../presentation/wireVisual'
 import { wireRoutesConflict } from './wireLayout'
 
 export { wireRoutesConflict } from './wireLayout'
-export interface WireStackPeer { wire: CircuitConnection; visual: WireVisual; route: SolvedWireRoute }
+export interface WireStackPeer { wire: WirePresentation; visual: WireVisual; route: SolvedWireRoute }
 
 // Priority is an ordering hint. Physical separation is derived locally by the
 // layout solver; it must never become a whole-wire Y translation.
-export function findWireStackConflicts(wire: WireIdentity, visual: WireVisual, connections: CircuitConnection[], context: WireRouteContext): WireStackPeer[] {
+export function findWireStackConflicts(wire: WireIdentity, visual: WireVisual, connections: WirePresentation[], context: WireRouteContext): WireStackPeer[] {
   const candidate = solveWireRoute(wire, visual, context)
   if (!candidate) return []
   const peers: WireStackPeer[] = []
@@ -19,7 +19,7 @@ export function findWireStackConflicts(wire: WireIdentity, visual: WireVisual, c
   }
   return peers
 }
-export function automaticWireLayer(wire: WireIdentity, visual: WireVisual, connections: CircuitConnection[], context: WireRouteContext): number {
+export function automaticWireLayer(wire: WireIdentity, visual: WireVisual, connections: WirePresentation[], context: WireRouteContext): number {
   const peers = findWireStackConflicts(wire, visual, connections, context)
   return peers.length ? Math.max(...peers.map(peer => peer.visual.layer ?? 0)) + 1 : 0
 }

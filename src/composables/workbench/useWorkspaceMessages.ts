@@ -1,7 +1,7 @@
 import { onScopeDispose,ref,watch } from 'vue'
 import { useWorkspaceMessageStore } from '../../stores/workbench/workspaceMessages'
 import { useWorkspaceStore } from '../../stores/workbench/workspace'
-import { useCircuitStore } from '../../stores/documents/circuit'
+import { useNativeWorkbench } from './useNativeWorkbench'
 import { useProjectStore } from '../../stores/documents/projects'
 import { useInstrumentStore,type ConsoleEntry } from '../../stores/lab/instrument'
 import { useExperimentStore } from '../../stores/lab/experiment'
@@ -13,25 +13,20 @@ import type { Experiment } from '../../types/experiment'
 /** Shell-owned, one-way presentation adapter. Actual source state resolves
  * errors; opening a Ribbon or rendering a frame never republishes messages. */
 export function useWorkspaceMessages(){
-  const messages=useWorkspaceMessageStore(),workspace=useWorkspaceStore(),circuit=useCircuitStore()
+  const messages=useWorkspaceMessageStore(),workspace=useWorkspaceStore(),native=useNativeWorkbench()
   const projects=useProjectStore(),instrument=useInstrumentStore(),experiment=useExperimentStore()
   const station=useStationStore(),auth=useAuthStore(),ui=useUiStore()
   let consoleFloor=instrument.nextEntryId-1,principalKey=''
   let pendingConsole: {entry:ConsoleEntry;principal:string;draft:string|null;owned:boolean}[]=[]
   const consoleVersion=ref(0)
   let executionKey='',executionId:string|null=null
-  watch(()=>[auth.principal?.principal_id??null,auth.connectionEpoch,circuit.activeId] as const,([principal,epoch,draft])=>{
+  watch(()=>[auth.principal?.principal_id??null,auth.connectionEpoch,native.nativeDocumentId.value??null] as const,([principal,epoch,draft])=>{
     const next=JSON.stringify([principal,epoch])
     if(next!==principalKey){consoleFloor=instrument.nextEntryId-1;principalKey=next;pendingConsole=[];executionKey='';executionId=null}
     messages.setScope(principal,epoch,draft)
   },{immediate:true,flush:'sync'})
   watch(()=>workspace.editError,text=>messages.setHint('editor-error',text,{level:'error'}),{immediate:true,flush:'sync'})
-  watch(()=>projects.saveState.error,text=>messages.setHint('project-save',text??'',{level:'error',window:'projects'}),{immediate:true,flush:'sync'})
-  watch(()=>projects.saveState.recoveryError,text=>messages.setHint('project-recovery',text??'',{level:'error',scope:'session',window:'projects'}),{immediate:true,flush:'sync'})
   watch(()=>projects.error??projects.navigationError,text=>messages.setHint('project-manager',text??'',{level:'error',scope:'session',window:'projects'}),{immediate:true,flush:'sync'})
-  watch(()=>projects.saveState.phase,(phase,previous)=>{
-    if(phase==='saved'&&previous==='saving'&&!auth.pending)messages.publish('project-saved','Circuit saved to the project.')
-  },{flush:'sync'})
   watch(()=>experiment.error,text=>{
     messages.setHint('execution-error',text??'',{level:'error',scope:'session',window:'history'})
     // Lifecycle logging precedes its state assignment. Remember that this log
@@ -80,14 +75,14 @@ export function useWorkspaceMessages(){
       // These sources have an active-state owner, so resolved failures must
       // not reappear as immortal console events after reconnect or file actions.
       if(['file','connection','remote-snapshot'].includes(entry.source??''))continue
-      pendingConsole.push({entry,principal:principalKey,draft:circuit.activeId,owned:entry.source==='execution'&&entry.message===experiment.error})
+      pendingConsole.push({entry,principal:principalKey,draft:native.nativeDocumentId.value??null,owned:entry.source==='execution'&&entry.message===experiment.error})
     }
     consoleVersion.value++
   },{flush:'sync'})
   watch(consoleVersion,()=>{
     const pending=pendingConsole;pendingConsole=[]
     for(const {entry,principal,draft,owned} of pending){
-      if(owned||principal!==principalKey||(entry.scope==='draft'&&draft!==circuit.activeId))continue
+      if(owned||principal!==principalKey||(entry.scope==='draft'&&draft!==(native.nativeDocumentId.value??null)))continue
       messages.publish(entry.source??'console',entry.message,{level:entry.level,scope:entry.scope??'session',window:'inspector'})
     }
   },{flush:'post'})

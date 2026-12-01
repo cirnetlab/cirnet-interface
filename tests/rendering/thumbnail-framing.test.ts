@@ -99,7 +99,7 @@ test('resistor coating uses mandatory #4A90E2 albedo, diode uses charcoal epoxy 
     assert.equal((diode.getObjectByName('package-body') as Mesh<any, MeshStandardMaterial>).material.color.getHexString(), new Color('#1b1e22').getHexString())
     const bands = Array.from({ length: 5 }, (_, i) => resistor.getObjectByName(`package-resistor-band-${i}`) as Mesh<any, MeshStandardMaterial>)
     const before = bands.map(band => band.material.color.getHexString())
-    updatePackageAppearance(resistor, { id: 'R1', type: 'RESISTOR_AXIAL', properties: { resistanceOhms: 4700, tolerancePercent: 2 } }, getPartForType('RESISTOR_AXIAL')!)
+    updatePackageAppearance(resistor, { properties: { resistanceOhms: 4700, tolerancePercent: 2 } }, getPartForType('RESISTOR_AXIAL')!)
     assert.equal((resistor.getObjectByName('package-body') as Mesh).material, coating)
     assert.notDeepEqual(bands.map(band => band.material.color.getHexString()), before)
     assert.deepEqual(bands.map(band => band.material.color.getHexString()), ['e9c83e', '824986', '1c1d20', '704725', 'bb3728'])

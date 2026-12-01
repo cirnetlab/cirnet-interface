@@ -1,17 +1,17 @@
 import { getPartForModule } from '../../data/partCatalog'
-import type { CircuitModule } from '../../types/circuit'
+import type { ComponentPose } from '../../types/circuit'
 
 export type ContactControl = 'state' | 'pressed' | 'position0' | 'position1' | 'position2' | 'position3'
 export interface ContactControlHit { id: string; property: ContactControl }
 interface ContactInteractionPort {
-  module(id: string): CircuitModule | undefined
+  module(id: string): ComponentPose | undefined
   documentId(): string | null
   commit(id: string, patch: Record<string, boolean>): void
   momentary?(id: string, pressed: boolean): void
   releaseMomentary?(id: string, documentId: string | null): void
 }
 
-function value(module: CircuitModule, property: ContactControl): boolean | null {
+function value(module: ComponentPose, property: ContactControl): boolean | null {
   const part = getPartForModule(module)
   if (part?.package.family !== 'switch' || !(part.internalConnections ?? []).some(connection => connection.when?.property === property)) return null
   const current = module.properties?.[property] ?? part.editor.defaults[property]

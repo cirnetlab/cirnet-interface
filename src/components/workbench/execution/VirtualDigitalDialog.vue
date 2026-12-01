@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { MAX_CIRCUIT_FILE_BYTES } from '../../../domain/document/circuitFile'
+import type { CircuitGraphV13 } from '@cirnet/contracts/dto'
 import { parseDocumentJson } from '../../../domain/document/json'
 import { errorMessage } from '../../../services/api/client'
 import { virtualAssemblyPreviewAvailable, virtualCircuitUpdateAvailable, virtualDigitalApi } from '../../../services/api/virtualDigital'
@@ -10,13 +10,16 @@ import { useExperimentStore } from '../../../stores/lab/experiment'
 import { useStationStore } from '../../../stores/lab/station'
 import { canStationExecute } from '../../../types/station'
 import type { ExperimentInput } from '../../../types/experiment'
-import NativeProjectPanel from './NativeProjectPanel.vue'
+import { useNativeWorkbench } from '../../../composables/workbench/useNativeWorkbench'
+import { projectsApi } from '../../../services/api/projects'
+
+const MAX_CIRCUIT_FILE_BYTES = 2_000_000
 
 const auth = useAuthStore(), projects = useProjectStore(), station = useStationStore(), experiments = useExperimentStore()
 const dialog = ref<HTMLDialogElement>()
 const projectionInput = ref<HTMLInputElement>()
-const nativeProjectOpen = ref(false), projection = ref<string>()
-const nativeProject = ref<InstanceType<typeof NativeProjectPanel>>()
+const projection = ref<string>()
+const native = useNativeWorkbench()
 const projectId = ref(''), documentId = ref(''), stationId = ref('')
 const name = ref(''), signals = ref(''), duration = ref(100), vectors = ref('')
 const maxEvents = ref<number | ''>('')
@@ -39,18 +42,13 @@ function resetRequest() {
   busy.value = false
   error.value = undefined
 }
-function close(force = false) {
-  if (!force && nativeProject.value?.dirty) {
-    error.value = 'Save or discard the native document edit before closing.'
-    return
-  }
+function close() {
   resetRequest()
   projectId.value = ''
   records.value = []
   documentId.value = ''
   cursor.value = null
   file.value = undefined
-  nativeProjectOpen.value = false
   projection.value = undefined
   physicalPreview.value = undefined
   name.value = ''
@@ -61,7 +59,7 @@ function close(force = false) {
   if (projectionInput.value) projectionInput.value.value = ''
   if (dialog.value?.open) dialog.value.close()
 }
-watch(() => auth.connectionEpoch, () => close(true))
+watch(() => auth.connectionEpoch, close)
 onBeforeUnmount(() => request.abort())
 
 async function submit(action: (signal: AbortSignal) => Promise<void>) {
@@ -78,6 +76,9 @@ async function loadRecords(append = false) {
     const page = await virtualDigitalApi.list(projectId.value, append ? cursor.value : null, signal)
     if (signal.aborted) return
     records.value = append ? [...records.value, ...page.items] : page.items
+    if (!append && page.items.some(item => item.documentId === native.savedCircuit.value?.documentId)) {
+      documentId.value = native.savedCircuit.value!.documentId
+    }
     cursor.value = page.next
   })
 }
@@ -92,7 +93,6 @@ watch(projectId, id => {
 
 async function open() {
   dialog.value?.showModal()
-  nativeProjectOpen.value = true
   await submit(async signal => {
     await projects.loadProjects()
     await experiments.loadAssignments()
@@ -111,6 +111,24 @@ function useProjection(contents: string, id: string) {
   if (projectionInput.value) projectionInput.value.value = ''
   projection.value = contents
   name.value = id
+}
+
+async function prepareProjection() {
+  await submit(async signal => {
+    const graph = await native.projectReference(signal)
+    if (!signal.aborted) useProjection(JSON.stringify(graph), native.nativeDocumentId.value ?? graph.circuit_id)
+  })
+}
+
+async function selectRevision() {
+  const record = selected.value
+  if (!record) return
+  await submit(async signal => {
+    const snapshot = await projectsApi.getCircuit(record.documentId, signal)
+    if (!signal.aborted && selected.value === record) {
+      native.selectSavedCircuit({ documentId: snapshot.document_id, revision: snapshot.revision, graph: snapshot.graph })
+    }
+  })
 }
 
 watch(projection, () => { physicalPreview.value = undefined })
@@ -132,7 +150,7 @@ async function importProjection(update: boolean) {
     if ((selection?.size ?? 0) > MAX_CIRCUIT_FILE_BYTES) throw new Error('Projection exceeds the circuit file size limit.')
     const text = generated ?? new TextDecoder('utf-8', { fatal: true }).decode(await selection!.arrayBuffer())
     if (new TextEncoder().encode(text).length > MAX_CIRCUIT_FILE_BYTES) throw new Error('Projection exceeds the circuit file size limit.')
-    const graph = parseDocumentJson(text, 'structural')
+    const graph = parseDocumentJson(text, 'structural') as CircuitGraphV13
     if (signal.aborted) return
     await virtualDigitalApi.validate(graph, signal)
     const saved = update && base
@@ -141,6 +159,7 @@ async function importProjection(update: boolean) {
     if (signal.aborted) return
     records.value = [saved, ...records.value.filter(record => record.documentId !== saved.documentId)]
     documentId.value = saved.documentId
+    native.selectSavedCircuit({ documentId: saved.documentId, revision: saved.revision, graph })
     file.value = undefined
     projection.value = undefined
     name.value = ''
@@ -164,9 +183,7 @@ async function run() {
       } } : {}),
       ...(vectors.value.trim() ? { test_vectors: parseDocumentJson(vectors.value, 'structural') as ExperimentInput['test_vectors'] } : {}),
     }
-    if (await experiments.runVirtualDocument(selectedStation, body)) {
-      if (!nativeProject.value?.dirty) close()
-    }
+    if (await experiments.runVirtualDocument(selectedStation, body)) close()
     else if (experiments.error) error.value = experiments.error
   })
 }
@@ -177,8 +194,6 @@ async function run() {
   <dialog ref="dialog" class="overlay-modal overlay-surface overlay-controls virtual-digital"
     aria-labelledby="virtual-digital-heading" @cancel.prevent="close()">
     <h2 id="virtual-digital-heading">Virtual Digital</h2>
-    <NativeProjectPanel v-if="nativeProjectOpen" ref="nativeProject" :locked="busy"
-      @projected="useProjection" @design-changed="projection = undefined" />
     <label>
       Remote project
       <select v-model="projectId" :disabled="busy">
@@ -189,6 +204,7 @@ async function run() {
     <p v-if="!busy && !projects.projects.length">Create a Remote project in the Projects window to store a projection.</p>
     <fieldset :disabled="!projectId || busy">
       <legend>Save a CircuitGraph 1.3 projection</legend>
+      <button type="button" :disabled="!native.referenceAvailable.value" @click="prepareProjection">Use open native project</button>
       <label>Projection file <input ref="projectionInput" type="file" accept=".json,application/json" @change="chooseFile"></label>
       <label>Circuit name <input v-model="name" maxlength="128"></label>
       <button type="button" :disabled="(!file && !projection) || !name.trim()" @click="importProjection(false)">Validate and save projection</button>
@@ -206,7 +222,7 @@ async function run() {
     </section>
     <label>
       Saved circuit revision
-      <select v-model="documentId" :disabled="busy || !records.length">
+      <select v-model="documentId" :disabled="busy || !records.length" @change="selectRevision">
         <option value="">Select a circuit</option>
         <option v-for="record in records" :key="record.documentId" :value="record.documentId">{{ record.name }} (revision {{ record.revision }})</option>
       </select>

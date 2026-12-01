@@ -23,7 +23,7 @@ test('resource consumers reject unapproved member names and altered release byte
 test('bundled resource readers have no bootstrap CLI side effects',async()=>{
   const outfile=resolve(getArtifactDirectory('contracts-bootstrap-tests'),'resources-only.mjs')
   const source=pathToFileURL(resolve(root,'scripts/contracts/contracts-artifacts.mjs')).href
-  await build({stdin:{contents:"import {readContractsResource} from './scripts/contracts/contracts-resources.mjs';readContractsResource('physical-hc08-led');console.log('RESOURCE_ONLY')",resolveDir:root,loader:'js'},outfile,bundle:true,platform:'node',format:'esm',packages:'external',define:{'import.meta.url':JSON.stringify(source)}})
+  await build({stdin:{contents:"import {readContractsResource} from './scripts/contracts/contracts-resources.mjs';readContractsResource('circuit-graph-v13-schema');console.log('RESOURCE_ONLY')",resolveDir:root,loader:'js'},outfile,bundle:true,platform:'node',format:'esm',packages:'external',define:{'import.meta.url':JSON.stringify(source)}})
   const result=spawnSync(process.execPath,[outfile,'--resource-only-probe'],{encoding:'utf8',cwd:root,windowsHide:true})
   assert.equal(result.status,0,result.stderr+result.stdout)
   assert.equal(result.stdout.trim(),'RESOURCE_ONLY')
@@ -61,8 +61,8 @@ test('a release failure publishes ownership and supports cleanup before npm inst
     if(existsSync(sessions))for(const name of readdirSync(sessions))if(/^(?:cirnet|netcircuit)-/.test(name))cleanupArtifactSession(resolve(sessions,name))
   }
 })
-test('the canonical NCAP layout and E2E graph come from the exact pinned resource release',()=>{
-  assert.equal(readContractsResource('physical-hc08-led').schema_version,'1.1')
+test('the canonical NCAP layout and exchange schema come from the exact pinned resource release',()=>{
+  assert.equal(readContractsResource('circuit-graph-v13-schema').properties.schema_version.const,'1.3')
   assert.equal(readContractsResource('capture-layout').prefix.magic_hex,'4e434150')
   assert.equal(Object.keys(readContractsResource('logic-pinouts')).length,37)
 })

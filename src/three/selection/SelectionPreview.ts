@@ -1,10 +1,10 @@
 import { Group, Mesh, Sprite, Vector3, type Material } from 'three'
-import type { CircuitGraph } from '../../types/circuit'
+import type { SceneComponent } from '../scene/SceneContent'
 import type { EditorSelection } from '../../editor/selection/selection'
 import { applyPose, buildComponent, disposeObject } from '../ComponentModel'
-import { createWireLayer } from '../wires/WireLayer'
+import { createWireLayer, type WireLayerConnection } from '../wires/WireLayer'
 import { wireKey } from '../../wires/presentation/wireVisual'
-import { graphWireRouteContext, type SelectionGhostRoute } from './SelectionGhostRoutes'
+import { renderRouteContext, type SelectionGhostRoute } from './SelectionGhostRoutes'
 import { updateFlexiblePackageGeometry } from '../package/FlexiblePackageGeometry'
 import { isFlexibleMount } from '../../electrical/mounting/flexibleGeometry'
 
@@ -12,8 +12,8 @@ import { isFlexibleMount } from '../../electrical/mounting/flexibleGeometry'
 export function createSelectionPreview(onVisualChange?: () => void) {
   const root = new Group(), models = new Map<string, Group>(), invalidWires = new Map<string, ReturnType<typeof createWireLayer>>()
   root.name = 'selection-duplicate-preview'; root.userData.ignorePick = true
-  let graph: CircuitGraph | null = null
-  const context = graphWireRouteContext(() => graph), pose = context.modulePose
+  let components: SceneComponent[] = []
+  const context = renderRouteContext(() => components), pose = context.modulePose
   const wires = createWireLayer(value => { const point = context.endpoint(value)?.position; return point ? new Vector3(point.x, point.y, point.z) : null }, context)
   root.add(wires.group)
   function tint(object: Group, valid: boolean) {
@@ -30,7 +30,7 @@ export function createSelectionPreview(onVisualChange?: () => void) {
   }
   function clear() {
     for (const model of models.values()) { model.removeFromParent(); disposeObject(model) }
-    models.clear(); graph = null; wires.sync([]); clearInvalidWires(); root.visible = false
+    models.clear(); components = []; wires.sync([]); clearInvalidWires(); root.visible = false
   }
   function clearInvalidWires() {
     for (const layer of invalidWires.values()) { layer.tools.removeFromParent(); layer.dispose() }
@@ -38,18 +38,18 @@ export function createSelectionPreview(onVisualChange?: () => void) {
   }
   return {
     root,
-    show(candidate: CircuitGraph, selection: EditorSelection, valid: boolean, fallbackRoutes?: SelectionGhostRoute[]) {
-      graph = candidate; root.visible = true; root.userData.valid = valid
+    show(nextComponents: SceneComponent[], wireViews: readonly WireLayerConnection[], selection: EditorSelection, valid: boolean, fallbackRoutes?: SelectionGhostRoute[]) {
+      components = nextComponents; root.visible = true; root.userData.valid = valid
       const ids = new Set(selection.moduleIds)
       for (const [id, model] of models) if (!ids.has(id)) { model.removeFromParent(); disposeObject(model); models.delete(id) }
       for (const id of ids) {
-        const module = candidate.modules.find(item=>item.id===id)
+        const module = components.find(item=>item.id===id)
         if (!module) continue
         const signature = JSON.stringify([module.type, module.properties])
         let model = models.get(id)
         if (model && (model.userData.previewSignature !== signature || !!model.userData.resolvedPinAnchors!==isFlexibleMount(module.mount))) { model.removeFromParent(); disposeObject(model); models.delete(id); model = undefined }
-        if (!model) { model = buildComponent(module,candidate.modules); model.userData.onVisualChange = onVisualChange; model.userData.previewSignature = signature; models.set(id, model); root.add(model) }
-        updateFlexiblePackageGeometry(model,module,candidate.modules)
+        if (!model) { model = buildComponent(module,components); model.userData.onVisualChange = onVisualChange; model.userData.previewSignature = signature; models.set(id, model); root.add(model) }
+        updateFlexiblePackageGeometry(model,module,components)
         applyPose(model, pose(id)!); tint(model, valid)
       }
       if (fallbackRoutes) {
@@ -68,7 +68,7 @@ export function createSelectionPreview(onVisualChange?: () => void) {
       const keys = new Set(selection.wires.map(wireKey))
       // Layout must see the same complete wire set as the committed scene, so
       // crossings and bridge clearances do not change when a ghost is pasted.
-      wires.sync(candidate.connections)
+      wires.sync(wireViews)
       for (const { wire, mesh } of wires.selectionMeshes()) mesh.visible = keys.has(wireKey(wire))
       tint(wires.group, valid)
     },

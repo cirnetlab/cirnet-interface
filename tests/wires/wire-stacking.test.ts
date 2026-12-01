@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import type { CircuitConnection, Point3, WireVisual } from '../../src/types/circuit'
+import type { WirePresentation, Point3, WireVisual } from '../../src/types/circuit'
 import { defaultWireVisual } from '../../src/wires/presentation/wireVisual'
 import { solveWireRoute, type WireRouteContext } from '../../src/wires/routing/wireRouting'
 import { automaticWireLayer, findWireStackConflicts, wireRoutesConflict } from '../../src/wires/routing/wireStacking'
@@ -24,7 +24,7 @@ test('XZ conflicts include crossing, collinear/near-collinear overlap and quarte
 test('automatic layers retain creation order for exact and near overlaps, treat legacy layer as zero and ignore self identity', () => {
   const positions: Record<string, Point3> = { A: point(0, 0), B: point(2, 0), C: point(0, 0), D: point(2, 0), E: point(0, .0325), F: point(2, .0325), G: point(0, .3), H: point(2, .3) }
   const context: WireRouteContext = { modulePose: () => null, endpoint: endpoint => ({ endpoint, position: positions[endpoint] }) }
-  const connections: CircuitConnection[] = [{ source: 'A', destination: 'B', metadata: { wireVisual: visual, untouched: 'keep' } }]
+  const connections: WirePresentation[] = [{ source: 'A', destination: 'B', metadata: { wireVisual: visual, untouched: 'keep' } }]
   const next = { source: 'C', destination: 'D' }, saved = JSON.stringify(connections)
   assert.equal(automaticWireLayer(next, visual, connections, context), 1)
   assert.equal(JSON.stringify(connections), saved)
@@ -37,7 +37,7 @@ test('automatic layers retain creation order for exact and near overlaps, treat 
 test('automatic priority depends on ordering alone even when an existing crossing has a raised anchor', () => {
   const positions: Record<string, Point3> = { E: { x: -1, y: .434, z: 0 }, F: { x: 1, y: .434, z: 0 }, A: { x: 0, y: .37, z: -1 }, B: { x: 0, y: .37, z: 1 } }
   const context: WireRouteContext = { modulePose: () => null, endpoint: endpoint => ({ endpoint, position: positions[endpoint] }) }
-  const existing: CircuitConnection = { source: 'E', destination: 'F', metadata: { wireVisual: visual } }
+  const existing: WirePresentation = { source: 'E', destination: 'F', metadata: { wireVisual: visual } }
   assert.equal(automaticWireLayer({ source: 'A', destination: 'B' }, visual, [existing], context), 1, 'actual clearance belongs to the local bridge, not priority arithmetic')
   assert.equal(positions.A.y, .37); assert.equal(positions.E.y, .434)
 })
@@ -45,7 +45,7 @@ test('automatic priority depends on ordering alone even when an existing crossin
 test('steep same-path routes receive creation priority without turning it into a vertical height', () => {
   const positions: Record<string, Point3> = { E: { x: 0, y: .37, z: 0 }, F: { x: .5, y: 2.37, z: 0 }, A: { x: 0, y: .37, z: 0 }, B: { x: .5, y: 2.37, z: 0 } }
   const context: WireRouteContext = { modulePose: () => null, endpoint: endpoint => ({ endpoint, position: positions[endpoint] }) }
-  const existing: CircuitConnection = { source: 'E', destination: 'F', metadata: { wireVisual: visual } }
+  const existing: WirePresentation = { source: 'E', destination: 'F', metadata: { wireVisual: visual } }
   const layer = automaticWireLayer({ source: 'A', destination: 'B' }, visual, [existing], context)
   assert.equal(layer, 1)
   assert.equal(positions.E.y, .37)

@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { computed, inject, onUnmounted, ref, watch } from 'vue'
-import type { CircuitModule } from '../../../types/circuit'
+import type { ComponentPose } from '../../../types/circuit'
 import { packageThumbnailCacheKey, packageThumbnails, type PackageThumbnailCache, type PackageThumbnailLease, type PackageThumbnailPriority } from '../../../three/PackageThumbnails'
 import { observeThumbnailVisibility } from '../../../composables/workbench/thumbnailVisibility'
 import WorkbenchIcon from '../chrome/WorkbenchIcon.vue'
 
-const props = withDefaults(defineProps<{ type: string; properties?: Record<string, unknown>; module?: CircuitModule; modules?: readonly CircuitModule[]; alt?: string; lazy?: boolean; visibilityRoot?: Element; priority?: PackageThumbnailPriority; fallbackIcon?: string }>(), { alt: '', lazy: false, priority: 'high' })
+const props = withDefaults(defineProps<{ type: string; properties?: Record<string, unknown>; module?: ComponentPose; modules?: readonly ComponentPose[]; alt?: string; lazy?: boolean; visibilityRoot?: Element; priority?: PackageThumbnailPriority; fallbackIcon?: string }>(), { alt: '', lazy: false, priority: 'high' })
 const support = computed(() => props.module?.mount ? props.modules?.find(item => item.id === props.module!.mount!.boardId) : undefined)
 const thumbnails = inject<PackageThumbnailCache>(packageThumbnailCacheKey, packageThumbnails)
 const source = ref<string | null>(null), target = ref<HTMLElement>(), fallbackFailed = ref(false)

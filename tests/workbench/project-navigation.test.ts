@@ -1,48 +1,94 @@
-import {test} from 'node:test'
+import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import {createPinia,setActivePinia} from 'pinia'
-import {createRenderer,reactive,nextTick} from 'vue'
-import {routeLocationKey,routerKey} from 'vue-router'
-import {useProjectWorkspace} from '../../src/composables/workbench/useProjectWorkspace'
-import {useProjectStore} from '../../src/stores/documents/projects'
-import {useAuthStore} from '../../src/stores/auth'
-import {deferred} from '../helpers/capture'
-import {setImmediate as settledPromises} from 'node:timers/promises'
+import { createRenderer, reactive } from 'vue'
+import { routeLocationKey, type RouteLocationNormalizedLoaded } from 'vue-router'
+import { useNativeWorkbench } from '../../src/composables/workbench/useNativeWorkbench'
+import { useProjectWorkspace } from '../../src/composables/workbench/useProjectWorkspace'
+import { useAuthStore } from '../../src/stores/auth'
+import { deferred } from '../helpers/capture'
+import { circuitPage, projectStore, remoteCircuit, remoteProject, session } from '../application/nativeProjectFixtures'
+import { flushProjectView } from '../application/nativeRecoveryFixtures'
 
-function mountNavigation(route:object){
- const renderer=createRenderer<object,object>({insert(){},remove(){},createElement:()=>({}),createText:()=>({}),createComment:()=>({}),setText(){},setElementText(){},parentNode:()=>null,nextSibling:()=>null,patchProp(){}})
- const app=renderer.createApp({setup(){useProjectWorkspace();return()=>null}})
- app.provide(routeLocationKey,route as never);app.provide(routerKey,{replace:async()=>undefined} as never)
- app.mount({});return()=>app.unmount()
+function mountNavigation(route: object) {
+  const renderer = createRenderer<object, object>({
+    insert() {}, remove() {}, createElement: () => ({}), createText: () => ({}), createComment: () => ({}),
+    setText() {}, setElementText() {}, parentNode: () => null, nextSibling: () => null, patchProp() {},
+  })
+  const app = renderer.createApp({ setup() { useProjectWorkspace(); return () => null } })
+  app.provide(routeLocationKey, route as RouteLocationNormalizedLoaded)
+  app.mount({})
+  return () => app.unmount()
 }
-const pending=(projects:ReturnType<typeof useProjectStore>)=>(projects.$state as typeof projects.$state&{navigationPending:boolean}).navigationPending
 
-test('server route remains pending through auth, principal transition, project selection and document hydration',async()=>{
- setActivePinia(createPinia())
- const projects=useProjectStore(),auth=useAuthStore(),principal=deferred<void>(),selection=deferred<boolean>(),hydration=deferred<boolean>(),selected=deferred<void>(),opened=deferred<void>()
- projects.setPrincipal=async()=>principal.promise
- projects.selectProject=async()=>{selected.resolve();return selection.promise}
- projects.requestOpen=async()=>{opened.resolve();return hydration.promise}
- projects.circuits=[{document_id:'doc'}] as typeof projects.circuits
- const route=reactive({name:'ProjectCircuit',fullPath:'/projects/p/circuits/doc',params:{projectId:'p',documentId:'doc'}}),unmount=mountNavigation(route)
- try{
-  assert.equal(pending(projects),true)
-  auth.ready=true;await nextTick();assert.equal(pending(projects),true)
-  principal.resolve();await selected.promise;assert.equal(pending(projects),true)
-  selection.resolve(true);await opened.promise;assert.equal(pending(projects),true)
-  hydration.resolve(true);await settledPromises();assert.equal(pending(projects),false)
- }finally{unmount()}
+test('a direct circuit route waits for clearance, loads the project and then selects its saved revision', async context => {
+  const requests: string[] = [], selected = deferred<Response>(), selecting = deferred<void>()
+  const projects = projectStore(context, async url => {
+    const path = String(url)
+    requests.push(path)
+    if (path === '/api/projects/p1') {
+      selecting.resolve()
+      return selected.promise
+    }
+    if (path === '/api/v3/projects/p1/circuits?limit=50') return circuitPage([remoteCircuit({ revision: 4 })])
+    assert.equal(path, '/api/v3/circuits/d1')
+    return Response.json(remoteCircuit({ revision: 4 }))
+  })
+  const auth = useAuthStore(), native = useNativeWorkbench()
+  const route = reactive({ name: 'ProjectCircuit', fullPath: '/projects/p1/circuits/d1', params: { projectId: 'p1', documentId: 'd1' } })
+  const unmount = mountNavigation(route)
+  context.after(unmount)
+  await flushProjectView()
+  assert.deepEqual(requests, [])
+  auth.acceptSession(session('owner'))
+  await selecting.promise
+  assert.deepEqual(requests, ['/api/projects/p1'])
+  assert.equal(Boolean(native.savedCircuit.value), false)
+  selected.resolve(Response.json(remoteProject()))
+  await flushProjectView()
+
+  assert.deepEqual(requests, ['/api/projects/p1', '/api/v3/projects/p1/circuits?limit=50', '/api/v3/circuits/d1'])
+  assert.equal(projects.selectedProjectId, 'p1')
+  assert.equal(native.savedCircuit.value?.documentId, 'd1')
+  assert.equal(native.savedCircuit.value?.revision, 4)
 })
 
-test('stale navigation completion cannot release a newer route and disposal clears pending state',async()=>{
- setActivePinia(createPinia())
- const projects=useProjectStore(),auth=useAuthStore(),first=deferred<boolean>(),second=deferred<boolean>(),opened=deferred<void>(),reopened=deferred<void>()
- auth.ready=true;projects.setPrincipal=async()=>undefined;projects.selectProject=async()=>true
- projects.circuits=[{document_id:'first'},{document_id:'second'}] as typeof projects.circuits
- projects.requestOpen=async id=>{if(id==='first'){opened.resolve();return first.promise}reopened.resolve();return second.promise}
- const route=reactive({name:'ProjectCircuit',fullPath:'/first',params:{projectId:'p',documentId:'first'}}),unmount=mountNavigation(route)
- await opened.promise;route.fullPath='/second';route.params.documentId='second';await reopened.promise
- first.resolve(true);await settledPromises();assert.equal(pending(projects),true)
- unmount();assert.equal(pending(projects),false)
- second.resolve(true);await settledPromises();assert.equal(pending(projects),false)
+test('latest route wins over stale circuit hydration and disposal aborts pending work', async context => {
+  const first = deferred<Response>(), requested = deferred<void>()
+  const third = deferred<Response>(), cancelling = deferred<AbortSignal>()
+  const projects = projectStore(context, async (url, options) => {
+    const path = String(url)
+    if (path === '/api/projects/p1') return Response.json(remoteProject())
+    if (path === '/api/v3/projects/p1/circuits?limit=50') return circuitPage()
+    if (path === '/api/v3/circuits/d1') { requested.resolve(); return first.promise }
+    if (path === '/api/v3/circuits/d2') return Response.json(remoteCircuit({ document_id: 'd2', revision: 6 }))
+    assert.equal(path, '/api/v3/circuits/d3')
+    cancelling.resolve(options!.signal!)
+    return third.promise
+  })
+  useAuthStore().acceptSession(session('owner'))
+  const native = useNativeWorkbench()
+  const route = reactive({ name: 'ProjectCircuit', fullPath: '/d1', params: { projectId: 'p1', documentId: 'd1' } })
+  const unmount = mountNavigation(route)
+  let mounted = true
+  context.after(() => { if (mounted) unmount() })
+  await requested.promise
+  route.fullPath = '/d2'
+  route.params.documentId = 'd2'
+  await flushProjectView()
+  assert.equal(native.savedCircuit.value?.documentId, 'd2')
+  first.resolve(Response.json(remoteCircuit()))
+  await flushProjectView()
+  assert.equal(native.savedCircuit.value?.documentId, 'd2')
+  assert.equal(projects.navigationError, null)
+
+  route.fullPath = '/d3'
+  route.params.documentId = 'd3'
+  const signal = await cancelling.promise
+  unmount()
+  mounted = false
+  assert.equal(signal.aborted, true)
+  third.resolve(Response.json(remoteCircuit({ document_id: 'd3', revision: 8 })))
+  await flushProjectView()
+  assert.equal(native.savedCircuit.value?.documentId, 'd2')
+  assert.equal(projects.navigationError, null)
 })

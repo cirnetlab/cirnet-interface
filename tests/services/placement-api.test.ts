@@ -2,25 +2,27 @@ import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {createApiClient} from '../../src/services/api/client'
 import {createProjectsApi} from '../../src/services/api/projects'
-import {createCircuitsApi} from '../../src/services/api/circuits'
-import type {CircuitGraphV12} from '@cirnet/contracts/dto'
-import {classifyGraph} from '../../src/electrical/connectivity/signalDomains'
+import {callAvailableOperation} from '../../src/services/api/operations'
+import {projection,remoteCircuit} from '../application/nativeProjectFixtures'
 
-const graph:CircuitGraphV12={schema_version:'1.2',circuit_id:'retained',modules:[],connections:[]}
-const document={schema_version:'2.0',document_id:'d',project_id:'p',owner_id:'u',name:'Design',graph_schema_version:'1.2',revision:1,created_at:0,updated_at:0,graph}
+const graph=projection()
+const document=remoteCircuit({document_id:'d',project_id:'p',name:'Design',graph})
 
-test('graph 1.2 classification preserves explicit digital-domain execution rules',()=>{
-  assert.equal(classifyGraph({...graph,modules:[{id:'S',type:'DIGITAL_SWITCH'}]}).kind,'DIGITAL')
+test('circuit operations reject retired models before dispatch',async()=>{
+  const client=createApiClient({fetcher:async()=>assert.fail('A retired graph must not leave the browser')})
+  for(const schema_version of ['1.0','1.1','1.2']){
+    await assert.rejects(callAvailableOperation(client,'validateVirtualCircuit',{body:{...graph,schema_version}}))
+  }
 })
 
-test('graph 1.2 mutations and validation select versioned operations without replay',async()=>{
+test('Graph 1.3 mutations and validation select canonical operations without replay',async()=>{
   const paths:string[]=[]
   const client=createApiClient({baseUrl:'http://lab/api',fetcher:async(url,options)=>{paths.push(String(url));return Response.json(String(url).endsWith('/validate')?{valid:true,code:'OK',message:'Valid'}:document,{status:options?.method==='POST'&&String(url).endsWith('/circuits')?201:200})}})
   const projects=createProjectsApi(client)
   await projects.createCircuit('p',{name:'Design',graph})
   await projects.saveCircuit('d',{name:'Design',base_revision:1,graph})
-  await createCircuitsApi(client).validate(graph)
-  assert.deepEqual(paths,['http://lab/api/v2/projects/p/circuits','http://lab/api/v2/circuits/d','http://lab/api/v2/circuits/validate'])
+  await callAvailableOperation(client,'validateVirtualCircuit',{body:graph})
+  assert.deepEqual(paths,['http://lab/api/v3/projects/p/circuits','http://lab/api/v3/circuits/d','http://lab/api/v3/circuits/validate'])
 })
 
 test('a circuit read goes directly to the versioned endpoint',async()=>{
@@ -29,6 +31,6 @@ test('a circuit read goes directly to the versioned endpoint',async()=>{
     methods.push(`${options?.method} ${String(url)}`)
     return Response.json(document)
   }})
-  assert.equal((await createProjectsApi(client).getCircuit('d')).graph.schema_version,'1.2')
-  assert.deepEqual(methods,['GET http://lab/api/v2/circuits/d'])
+  assert.equal((await createProjectsApi(client).getCircuit('d')).graph.schema_version,'1.3')
+  assert.deepEqual(methods,['GET http://lab/api/v3/circuits/d'])
 })

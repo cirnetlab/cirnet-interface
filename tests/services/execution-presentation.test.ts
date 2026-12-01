@@ -3,17 +3,18 @@ import assert from 'node:assert/strict'
 import { Mesh, MeshStandardMaterial } from 'three'
 import { createSceneManager } from '../../src/three/scene/SceneManager'
 import { parseExecutionPresentationResult, type ExecutionPresentationAdapter } from '../../src/services/execution/presentation'
-import type { CircuitGraph } from '../../src/types/circuit'
+import type { SceneComponent } from '../../src/three/scene/SceneContent'
+import { projection } from '../application/nativeProjectFixtures'
 
 test('an execution adapter can drive the existing renderer result channel without an engine or electrical frontend logic', async () => {
-  const graph: CircuitGraph = { schema_version: '1.1', circuit_id: 'adapter', modules: [{ id: 'D1', type: 'LED_LTL307EE' }], connections: [] }
+  const components: SceneComponent[] = [{ id: 'D1', type: 'LED_LTL307EE' }]
   const adapter: ExecutionPresentationAdapter = async () => parseExecutionPresentationResult({ device_states: { D1: { state: 'ON' } }, pin_values: { 'D1.A': 1 }, diagnostics: ['Externally observed state'] })
   const manager = createSceneManager({ renderer: { setSize() {}, render() {}, dispose() {} }, requestFrame: () => 1, cancelFrame() {} })
   try {
-    manager.syncGraph(graph)
+    manager.syncScene(components, [])
     const lens = manager.models.get('D1')!.getObjectByName('package-body') as Mesh<any, MeshStandardMaterial>
     assert.equal(lens.material.emissiveIntensity, 0)
-    const result = await adapter(graph)
+    const result = await adapter(projection())
     manager.setSimulationStates(result.device_states)
     assert.ok(lens.material.emissiveIntensity > 0)
     assert.equal(result.pin_values['D1.A'], 1)

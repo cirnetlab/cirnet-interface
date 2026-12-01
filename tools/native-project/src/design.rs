@@ -3,11 +3,12 @@ use cirnet_contracts_native::circuit_graph::{PhysicalEndpoint, PhysicalLink};
 use cirnet_project_manager::format::{
     Digest, DocumentEntry,
     engineering::{
-        Assembly, AuthoredAssembly, AuthoredSchematic, ComponentReference, ConnectionPoint,
-        EngineeringDocument, EngineeringSchema, Id, InitialControl, InitialInput, Library,
+        Annotation, Assembly, AssemblyInstance, AuthoredAssembly, AuthoredSchematic,
+        ComponentReference, ConnectionPoint, ContactEndpoint, ElectricalUnit, ElectricalValue,
+        EngineeringDocument, EngineeringSchema, Id, InitialControl, InitialInput, Jumper, Library,
         LibraryReference, LogicLevel, MemoryInitialization, Net, NetDomain, Orientation,
-        PinInstance, PinnedResource, PointKind, Properties, Schematic, SchematicInstance,
-        SymbolPlacement, WireSegment,
+        PinInstance, PinnedResource, PointKind, Properties, RouteMode, RoutingPoint, Schematic,
+        SchematicInstance, SymbolPlacement, Transform, WireSegment,
     },
 };
 use serde::Deserialize;
@@ -15,11 +16,158 @@ use serde_json::{Value, json};
 use std::collections::HashSet;
 
 const MAX_MEMORY_BYTES: usize = 256;
+const REQUESTED_CURRENT_LIMIT: &str = "cirnet.requested-current-limit-ampere";
+const BENCH_INSTRUMENT: &str = "cirnet.bench-instrument";
+const BOARD_ANNOTATION: &str = "cirnet.board-annotation";
+
+#[derive(Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct BoardAnnotation {
+    version: u32,
+    text: String,
+    font_size_mm: serde_json::Number,
+    text_color: String,
+    background_color: String,
+    padding_mm: serde_json::Number,
+}
+
+impl BoardAnnotation {
+    fn checked_value(self) -> Result<Value, String> {
+        let color = |value: &str| {
+            value.len() == 7
+                && value.starts_with('#')
+                && value.as_bytes()[1..].iter().all(u8::is_ascii_hexdigit)
+        };
+        if self.version != 1
+            || self.text.chars().count() > 256
+            || self.text.split('\n').count() > 4
+            || self
+                .text
+                .chars()
+                .any(|character| character != '\n' && character.is_control())
+            || !self
+                .font_size_mm
+                .as_f64()
+                .is_some_and(|size| (2.0..=6.0).contains(&size))
+            || self.padding_mm.as_f64() != Some(1.)
+            || !color(&self.text_color)
+            || !color(&self.background_color)
+        {
+            return Err(
+                "Use plain text, supported annotation dimensions and six-digit colors.".into(),
+            );
+        }
+        serde_json::to_value(self).map_err(|error| error.to_string())
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub(crate) enum BenchInstrument {
+    Oscilloscope,
+    Generator,
+}
+
+impl BenchInstrument {
+    fn visual(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Oscilloscope => ("OSCILLOSCOPE", "Oscilloscope"),
+            Self::Generator => ("GENERATOR", "Function Generator"),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct JumperRoute {
+    mode: RouteMode,
+    points: Vec<RoutingPoint>,
+    color_rgb: [u32; 3],
+    layer: Option<u32>,
+    frame: Option<Id>,
+    diameter_mm: Option<serde_json::Number>,
+    height_mm: Option<serde_json::Number>,
+}
+
+impl JumperRoute {
+    fn apply(self, jumper: &mut Jumper) {
+        jumper.mode = Some(self.mode);
+        jumper.points = Some(self.points);
+        jumper.color_rgb = Some(self.color_rgb);
+        jumper.layer = self.layer;
+        jumper.frame = self.frame;
+        if let Some(diameter) = self.diameter_mm.and_then(|value| value.as_f64()) {
+            jumper.diameter_mm = Some(diameter);
+        }
+        if let Some(height) = self.height_mm.and_then(|value| value.as_f64()) {
+            jumper.height_mm = Some(height);
+        }
+    }
+}
 
 pub(crate) fn add_physical_link(
     document: &mut EngineeringDocument,
     link: PhysicalLink,
+    route: Option<JumperRoute>,
+    replace_jumper: Option<Id>,
 ) -> Result<(), String> {
+    if let (
+        PhysicalEndpoint::Contact {
+            board: start_board,
+            contact: start_contact,
+        },
+        PhysicalEndpoint::Contact {
+            board: end_board,
+            contact: end_contact,
+        },
+    ) = (&link.start, &link.end)
+    {
+        let EngineeringDocument::AuthoredAssembly(authored) = document else {
+            return Err("Board jumpers require an assembly 1.1 resource.".into());
+        };
+        let endpoint = |board: &str, contact: &str| -> Result<ContactEndpoint, String> {
+            Ok(ContactEndpoint {
+                board: Id::new(board).map_err(|error| error.to_string())?,
+                contact: Id::new(contact).map_err(|error| error.to_string())?,
+            })
+        };
+        let start = endpoint(start_board, start_contact)?;
+        let end = endpoint(end_board, end_contact)?;
+        let jumpers = authored.jumpers.get_or_insert_with(Vec::new);
+        if let Some(id) = replace_jumper {
+            let jumper = jumpers
+                .iter_mut()
+                .find(|jumper| jumper.id == id)
+                .ok_or("Assembly jumper unavailable.")?;
+            jumper.start = start;
+            jumper.end = end;
+            if let Some(route) = route {
+                route.apply(jumper);
+            }
+            return Ok(());
+        }
+        let mut jumper = Jumper {
+            id: Id::new(link.id).map_err(|error| error.to_string())?,
+            start,
+            end,
+            mode: None,
+            points: None,
+            color_rgb: None,
+            diameter_mm: None,
+            layer: None,
+            height_mm: None,
+            frame: None,
+            extensions: None,
+        };
+        if let Some(route) = route {
+            route.apply(&mut jumper);
+        }
+        jumpers.push(jumper);
+        return Ok(());
+    }
+    if route.is_some() || replace_jumper.is_some() {
+        return Err("A jumper route requires two board contacts.".into());
+    }
     let assembly = match document {
         EngineeringDocument::Assembly(assembly) => assembly,
         EngineeringDocument::AuthoredAssembly(authored) => &mut authored.assembly,
@@ -60,20 +208,42 @@ fn remove_assembly_instance(
     instance: &Id,
 ) -> Result<(), String> {
     match document {
-        EngineeringDocument::Assembly(assembly) => remove_placement(assembly, instance),
+        EngineeringDocument::Assembly(assembly) => {
+            remove_placement(assembly, instance, false).map(|_| ())
+        }
         EngineeringDocument::AuthoredAssembly(authored) => {
-            remove_placement(&mut authored.assembly, instance)?;
+            let removed_board = authored
+                .boards
+                .iter()
+                .flatten()
+                .any(|board| board.instance == *instance);
+            let removed = remove_placement(&mut authored.assembly, instance, removed_board)?;
             if let Some(parts) = &mut authored.parts {
                 parts.retain(|part| part.instance != *instance);
             }
             if let Some(mounts) = &mut authored.mounts {
-                mounts.retain(|mount| mount.instance != *instance);
+                mounts.retain(|mount| mount.instance != *instance && mount.board != *instance);
             }
             if let Some(boards) = &mut authored.boards {
                 boards.retain(|board| board.instance != *instance);
             }
             if let Some(wires) = &mut authored.jumpers {
                 wires.retain(|wire| wire.start.board != *instance && wire.end.board != *instance);
+                let matrix = removed
+                    .transform
+                    .affine()
+                    .map_err(|failure| failure.to_string())?;
+                for wire in wires {
+                    if wire.frame.as_ref() == Some(instance) {
+                        wire.frame = removed.parent.clone();
+                    }
+                    for point in wire.points.iter_mut().flatten() {
+                        if point.frame.as_ref() == Some(instance) {
+                            point.position_mm = transform_point(&matrix, point.position_mm);
+                            point.frame = removed.parent.clone();
+                        }
+                    }
+                }
             }
             Ok(())
         }
@@ -81,16 +251,61 @@ fn remove_assembly_instance(
     }
 }
 
-fn remove_placement(assembly: &mut Assembly, instance: &Id) -> Result<(), String> {
-    if !assembly.instances.iter().any(|part| part.id == *instance) {
-        return Err("Assembly instance unavailable.".into());
-    }
-    if assembly
+fn remove_placement(
+    assembly: &mut Assembly,
+    instance: &Id,
+    detach: bool,
+) -> Result<AssemblyInstance, String> {
+    let index = assembly
         .instances
         .iter()
-        .any(|part| part.parent.as_ref() == Some(instance))
-    {
-        return Err("Move or remove the placements that depend on this frame first.".into());
+        .position(|part| part.id == *instance)
+        .ok_or("Assembly instance unavailable.")?;
+    let removed = &assembly.instances[index];
+    let children: Vec<_> = assembly
+        .instances
+        .iter()
+        .enumerate()
+        .filter(|(_, part)| part.parent.as_ref() == Some(instance))
+        .collect();
+    let mut detached = Vec::with_capacity(children.len());
+    let new_parent = removed.parent.clone();
+    if !children.is_empty() {
+        if !detach || constrained_placements(assembly).contains(instance) {
+            return Err("Move or remove the placements that depend on this frame first.".into());
+        }
+        let [scale_x, scale_y, scale_z] = removed.transform.scale;
+        if scale_x != scale_y || scale_x != scale_z {
+            return Err(
+                "A nonuniform board scale cannot preserve the poses of detached placements.".into(),
+            );
+        }
+        let matrix = removed
+            .transform
+            .affine()
+            .map_err(|failure| failure.to_string())?;
+        for (child_index, child) in children {
+            let [x, y, z, w] = removed.transform.rotation_xyzw;
+            let [a, b, c, d] = child.transform.rotation_xyzw;
+            let rotation = [
+                w * a + x * d + y * c - z * b,
+                w * b - x * c + y * d + z * a,
+                w * c + x * b - y * a + z * d,
+                w * d - x * a - y * b - z * c,
+            ];
+            let length = rotation
+                .iter()
+                .map(|value| value * value)
+                .sum::<f64>()
+                .sqrt();
+            let pose = Transform {
+                translation_mm: transform_point(&matrix, child.transform.translation_mm),
+                rotation_xyzw: rotation.map(|value| value / length),
+                scale: child.transform.scale.map(|value| value * scale_x),
+            };
+            pose.affine().map_err(|failure| failure.to_string())?;
+            detached.push((child_index, pose));
+        }
     }
     let attached = |endpoint: &PhysicalEndpoint| match endpoint {
         PhysicalEndpoint::Port {
@@ -101,8 +316,18 @@ fn remove_placement(assembly: &mut Assembly, instance: &Id) -> Result<(), String
     update_physical_links(assembly, |links| {
         links.retain(|link| !attached(&link.start) && !attached(&link.end))
     })?;
-    assembly.instances.retain(|part| part.id != *instance);
-    Ok(())
+    for (child_index, pose) in detached {
+        let child = &mut assembly.instances[child_index];
+        child.parent = new_parent.clone();
+        child.transform = pose;
+    }
+    Ok(assembly.instances.remove(index))
+}
+
+fn transform_point(matrix: &[[f64; 4]; 4], point: [f64; 3]) -> [f64; 3] {
+    std::array::from_fn(|row| {
+        (0..3).map(|col| matrix[row][col] * point[col]).sum::<f64>() + matrix[row][3]
+    })
 }
 
 #[derive(Deserialize)]
@@ -117,8 +342,32 @@ pub(crate) enum DesignEdit {
     RemoveAssemblyInstance {
         instance: Id,
     },
+    PlaceBenchInstrument {
+        instance: Id,
+        instrument: BenchInstrument,
+        #[serde(deserialize_with = "crate::assembly::coordinates")]
+        translation_mm: [f64; 3],
+    },
+    PlaceBoardAnnotation {
+        instance: Id,
+        board: Id,
+        #[serde(deserialize_with = "crate::assembly::coordinates")]
+        translation_mm: [f64; 3],
+        properties: BoardAnnotation,
+    },
+    SetBoardAnnotation {
+        instance: Id,
+        properties: BoardAnnotation,
+    },
     RemovePhysicalLink {
         link: Id,
+    },
+    EditJumperRoute {
+        jumper: Id,
+        route: JumperRoute,
+    },
+    ReorderJumpers {
+        jumpers: Vec<Id>,
     },
     MoveSymbol {
         instance: Id,
@@ -130,10 +379,42 @@ pub(crate) enum DesignEdit {
         end: Id,
         wire: Id,
     },
+    SetAnnotation {
+        id: Id,
+        sheet: Id,
+        position_nm: [i64; 2],
+        text: String,
+    },
+    RemoveAnnotation {
+        id: Id,
+    },
     MoveInstance {
         instance: Id,
         #[serde(deserialize_with = "crate::assembly::coordinates")]
         delta_mm: [f64; 3],
+    },
+    MoveInstances {
+        instances: Vec<Id>,
+        #[serde(deserialize_with = "crate::assembly::coordinates")]
+        delta_mm: [f64; 3],
+    },
+    RemoveAssemblySelection {
+        instances: Vec<Id>,
+        jumpers: Vec<Id>,
+    },
+    RotateInstance {
+        instance: Id,
+        #[serde(deserialize_with = "crate::assembly::coordinates")]
+        rotation_xyzw: [f64; 4],
+    },
+    ReleaseMount {
+        instance: Id,
+        #[serde(deserialize_with = "crate::assembly::coordinates")]
+        translation_mm: [f64; 3],
+        #[serde(deserialize_with = "crate::assembly::coordinates")]
+        rotation_xyzw: [f64; 4],
+        #[serde(deserialize_with = "crate::assembly::coordinates")]
+        scale: [f64; 3],
     },
     SetMemoryBytes {
         instance: Id,
@@ -149,6 +430,16 @@ pub(crate) enum DesignEdit {
         instance: Id,
         control: Id,
         value: Option<String>,
+    },
+    SetComponentParameter {
+        instance: Id,
+        parameter: Id,
+        value: String,
+        unit: ElectricalUnit,
+    },
+    SetRequestedCurrentLimit {
+        instance: Id,
+        ampere: String,
     },
 }
 
@@ -284,10 +575,250 @@ pub(crate) fn place_component(
 
 impl DesignEdit {
     pub(crate) fn apply(self, document: &mut EngineeringDocument) -> Result<(), String> {
-        if let Self::RemovePhysicalLink { link } = self {
+        if let Self::PlaceBoardAnnotation {
+            instance,
+            board,
+            translation_mm,
+            properties,
+        } = self
+        {
+            let EngineeringDocument::AuthoredAssembly(authored) = document else {
+                return Err("Board annotations require a native authored assembly.".into());
+            };
+            if !authored
+                .boards
+                .iter()
+                .flatten()
+                .any(|row| row.instance == board)
+            {
+                return Err("Choose a declared assembly board.".into());
+            }
+            if authored
+                .assembly
+                .instances
+                .iter()
+                .any(|row| row.id == instance)
+            {
+                return Err("Assembly instance already exists.".into());
+            }
+            let extensions = Properties::new(
+                [(BOARD_ANNOTATION.to_owned(), properties.checked_value()?)]
+                    .into_iter()
+                    .collect(),
+            )
+            .map_err(|error| error.to_string())?;
+            authored.assembly.instances.push(AssemblyInstance {
+                id: instance,
+                name: Some("Board annotation".to_owned()),
+                parent: Some(board),
+                model: None,
+                component: None,
+                schematic: None,
+                anchors: None,
+                transform: Transform {
+                    translation_mm,
+                    rotation_xyzw: [0., 0., 0., 1.],
+                    scale: [1.; 3],
+                },
+                extensions: Some(extensions),
+            });
+            return Ok(());
+        }
+        if let Self::SetBoardAnnotation {
+            instance,
+            properties,
+        } = self
+        {
+            let EngineeringDocument::AuthoredAssembly(authored) = document else {
+                return Err("Board annotations require a native authored assembly.".into());
+            };
+            let row = authored
+                .assembly
+                .instances
+                .iter_mut()
+                .find(|row| row.id == instance)
+                .ok_or("Board annotation unavailable.")?;
+            let mut values = row
+                .extensions
+                .as_ref()
+                .map(|value| value.values().clone())
+                .ok_or("Board annotation unavailable.")?;
+            if !values.contains_key(BOARD_ANNOTATION) {
+                return Err("Board annotation unavailable.".into());
+            }
+            values.insert(BOARD_ANNOTATION.to_owned(), properties.checked_value()?);
+            row.extensions = Some(Properties::new(values).map_err(|error| error.to_string())?);
+            return Ok(());
+        }
+        if let Self::ReorderJumpers { jumpers } = self {
+            let EngineeringDocument::AuthoredAssembly(authored) = document else {
+                return Err("Jumper ordering requires a native authored assembly.".into());
+            };
+            let saved = authored
+                .jumpers
+                .as_mut()
+                .ok_or("Assembly jumpers unavailable.")?;
+            let mut edited = HashSet::new();
+            for (layer, id) in jumpers.into_iter().enumerate() {
+                if !edited.insert(id.clone()) {
+                    return Err("Each reordered jumper must appear once.".into());
+                }
+                let jumper = saved
+                    .iter_mut()
+                    .find(|item| item.id == id)
+                    .ok_or("Assembly jumper unavailable.")?;
+                jumper.layer = Some(u32::try_from(layer).map_err(|_| "Too many jumper layers.")?);
+            }
+            return Ok(());
+        }
+        if let Self::PlaceBenchInstrument {
+            instance,
+            instrument,
+            translation_mm,
+        } = self
+        {
             let assembly = match document {
                 EngineeringDocument::Assembly(assembly) => assembly,
                 EngineeringDocument::AuthoredAssembly(authored) => &mut authored.assembly,
+                _ => return Err("Bench instrument models require a native assembly.".into()),
+            };
+            if assembly.instances.iter().any(|part| part.id == instance) {
+                return Err("Assembly instance already exists.".into());
+            }
+            let (visual, name) = instrument.visual();
+            let extensions = Properties::new(
+                [(BENCH_INSTRUMENT.to_owned(), json!(visual))]
+                    .into_iter()
+                    .collect(),
+            )
+            .map_err(|error| error.to_string())?;
+            assembly.instances.push(AssemblyInstance {
+                id: instance,
+                name: Some(name.to_owned()),
+                parent: None,
+                model: None,
+                component: None,
+                schematic: None,
+                anchors: None,
+                transform: Transform {
+                    translation_mm,
+                    rotation_xyzw: [0., 0., 0., 1.],
+                    scale: [1.; 3],
+                },
+                extensions: Some(extensions),
+            });
+            return Ok(());
+        }
+        if let Self::RemoveAnnotation { ref id } = self {
+            if let EngineeringDocument::AuthoredSchematic(authored) = document {
+                if let Some(styles) = &mut authored.annotation_styles {
+                    styles.retain(|style| style.annotation != *id);
+                }
+            }
+        }
+        if let Self::MoveInstances {
+            instances,
+            delta_mm,
+        } = self
+        {
+            let unique = instances.into_iter().collect::<HashSet<_>>();
+            if unique.is_empty() {
+                return Err("Select assembly placements to move.".into());
+            }
+            for instance in unique {
+                Self::MoveInstance { instance, delta_mm }.apply(document)?;
+            }
+            return Ok(());
+        }
+        if let Self::RemoveAssemblySelection { instances, jumpers } = self {
+            let assembly = match document {
+                EngineeringDocument::Assembly(assembly) => &*assembly,
+                EngineeringDocument::AuthoredAssembly(authored) => &authored.assembly,
+                _ => return Err("Selection removal requires a native assembly.".into()),
+            };
+            let selected = instances.into_iter().collect::<HashSet<_>>();
+            let mut pending: Vec<_> = assembly
+                .instances
+                .iter()
+                .filter(|part| selected.contains(&part.id))
+                .map(|part| (part.id.clone(), part.parent.clone()))
+                .collect();
+            if pending.len() != selected.len() {
+                return Err("Assembly instance unavailable.".into());
+            }
+            while !pending.is_empty() {
+                let index = pending
+                    .iter()
+                    .position(|(id, _)| {
+                        !pending
+                            .iter()
+                            .any(|(_, parent)| parent.as_ref() == Some(id))
+                    })
+                    .ok_or("Assembly selection contains a parent cycle.")?;
+                let (id, _) = pending.remove(index);
+                remove_assembly_instance(document, &id)?;
+            }
+            for link in jumpers {
+                Self::RemovePhysicalLink { link }.apply(document)?;
+            }
+            return Ok(());
+        }
+        if let Self::ReleaseMount {
+            instance,
+            translation_mm,
+            rotation_xyzw,
+            scale,
+        } = self
+        {
+            let EngineeringDocument::AuthoredAssembly(authored) = document else {
+                return Err("Releasing a mount requires a native authored assembly.".into());
+            };
+            if constrained_placements(&authored.assembly).contains(&instance) {
+                return Err("Release the assembly constraints first.".into());
+            }
+            let mounts = authored
+                .mounts
+                .as_mut()
+                .ok_or("Assembly mount unavailable.")?;
+            let index = mounts
+                .iter()
+                .position(|mount| mount.instance == instance)
+                .ok_or("Assembly mount unavailable.")?;
+            let placement = authored
+                .assembly
+                .instances
+                .iter_mut()
+                .find(|part| part.id == instance)
+                .ok_or("Assembly instance unavailable.")?;
+            placement.parent = None;
+            placement.transform.translation_mm = translation_mm;
+            placement.transform.rotation_xyzw = rotation_xyzw;
+            placement.transform.scale = scale;
+            mounts.remove(index);
+            return Ok(());
+        }
+        if let Self::EditJumperRoute { jumper, route } = self {
+            let EngineeringDocument::AuthoredAssembly(authored) = document else {
+                return Err("Jumper routes require a native authored assembly.".into());
+            };
+            let saved = authored
+                .jumpers
+                .iter_mut()
+                .flatten()
+                .find(|item| item.id == jumper)
+                .ok_or("Assembly jumper unavailable.")?;
+            route.apply(saved);
+            return Ok(());
+        }
+        if let Self::RemovePhysicalLink { link } = self {
+            let assembly = match document {
+                EngineeringDocument::Assembly(assembly) => assembly,
+                EngineeringDocument::AuthoredAssembly(authored) => {
+                    if let Some(jumpers) = &mut authored.jumpers {
+                        jumpers.retain(|jumper| jumper.id != link);
+                    }
+                    &mut authored.assembly
+                }
                 _ => return Err("Physical links require a native assembly.".into()),
             };
             return update_physical_links(assembly, |links| {
@@ -380,13 +911,6 @@ impl DesignEdit {
             }
             EngineeringDocument::Assembly(assembly) => self.assembly(assembly),
             EngineeringDocument::AuthoredAssembly(authored) => {
-                // Check the physical relationships before taking a mutable borrow of the placement.
-                let Self::MoveInstance { instance, .. } = &self else {
-                    return Err("This edit requires a native schematic.".into());
-                };
-                if physical_dependencies(authored).contains(instance) {
-                    return Err("Placement uses a board, mount or routing relationship.".into());
-                }
                 self.assembly(&mut authored.assembly)
             }
             _ => Err("This resource has no graphical editor.".into()),
@@ -399,6 +923,51 @@ impl DesignEdit {
         domains: Option<&mut Vec<NetDomain>>,
     ) -> Result<(), String> {
         match self {
+            Self::SetAnnotation {
+                id,
+                sheet,
+                position_nm,
+                text,
+            } => {
+                if text.trim().is_empty()
+                    || text.chars().count() > 256
+                    || text.lines().count() > 4
+                    || text
+                        .chars()
+                        .any(|character| character != '\n' && character.is_control())
+                {
+                    return Err(
+                        "Enter plain annotation text with up to 256 characters and four lines."
+                            .into(),
+                    );
+                }
+                let annotations = schematic.annotations.get_or_insert_with(Vec::new);
+                if let Some(existing) = annotations
+                    .iter_mut()
+                    .find(|annotation| annotation.id == id)
+                {
+                    *existing = Annotation {
+                        id,
+                        sheet,
+                        position_nm,
+                        text,
+                    };
+                } else {
+                    annotations.push(Annotation {
+                        id,
+                        sheet,
+                        position_nm,
+                        text,
+                    });
+                }
+                Ok(())
+            }
+            Self::RemoveAnnotation { id } => {
+                if let Some(annotations) = &mut schematic.annotations {
+                    annotations.retain(|annotation| annotation.id != id);
+                }
+                Ok(())
+            }
             Self::MoveSymbol {
                 instance,
                 placement,
@@ -425,24 +994,103 @@ impl DesignEdit {
             Self::ConnectPoints { start, end, wire } => {
                 connect(schematic, domains, start, end, wire)
             }
+            Self::SetComponentParameter {
+                instance,
+                parameter,
+                value,
+                unit,
+            } => {
+                let value: serde_json::Number = serde_json::from_str(&value)
+                    .map_err(|_| "Enter a valid decimal parameter value.")?;
+                if !value.as_f64().is_some_and(f64::is_finite) {
+                    return Err("Enter a finite parameter value.".into());
+                }
+                let part = schematic
+                    .instances
+                    .iter_mut()
+                    .find(|part| part.id == instance)
+                    .ok_or("Component instance unavailable.")?;
+                let parameters = part.parameters.get_or_insert_with(Vec::new);
+                if let Some(existing) = parameters.iter_mut().find(|row| row.id == parameter) {
+                    if existing.unit != unit {
+                        return Err(
+                            "Parameter unit does not match the existing native assignment.".into(),
+                        );
+                    }
+                    existing.value = value;
+                } else {
+                    parameters.push(ElectricalValue {
+                        id: parameter,
+                        value,
+                        unit,
+                        tolerance_ppm: None,
+                    });
+                }
+                Ok(())
+            }
+            Self::SetRequestedCurrentLimit { instance, ampere } => {
+                let value: serde_json::Number = serde_json::from_str(&ampere)
+                    .map_err(|_| "Enter a valid decimal current limit.")?;
+                if !value
+                    .as_f64()
+                    .is_some_and(|amount| (0.0..=5.0).contains(&amount))
+                {
+                    return Err("Enter a requested current limit between 0 and 5 A.".into());
+                }
+                let part = schematic
+                    .instances
+                    .iter_mut()
+                    .find(|part| part.id == instance)
+                    .ok_or("Component instance unavailable.")?;
+                if part.component.component.as_str() != "CIRNET-DC-SUPPLY"
+                    || part.component.library.library.resource.as_str() != "cirnet-standard"
+                {
+                    return Err("Select a supported native DC supply.".into());
+                }
+                let mut extensions = part
+                    .extensions
+                    .as_ref()
+                    .map(|properties| properties.values().clone())
+                    .unwrap_or_default();
+                extensions.insert(REQUESTED_CURRENT_LIMIT.into(), Value::Number(value));
+                part.extensions =
+                    Some(Properties::new(extensions).map_err(|error| error.to_string())?);
+                Ok(())
+            }
             _ => Err("This edit requires a native assembly.".into()),
         }
     }
 
     fn assembly(self, assembly: &mut Assembly) -> Result<(), String> {
-        let Self::MoveInstance { instance, delta_mm } = self else {
-            return Err("This edit requires a native schematic.".into());
+        let instance = match &self {
+            Self::MoveInstance { instance, .. } | Self::RotateInstance { instance, .. } => instance,
+            _ => return Err("This edit requires a native schematic.".into()),
         };
-        if fixed_placements(assembly).contains(&instance) {
-            return Err("Only free, unconstrained assembly placements can be moved here.".into());
+        if fixed_placements(assembly).contains(instance) {
+            return Err(
+                "Only free, unconstrained assembly placements can be transformed here.".into(),
+            );
         }
         let placement = assembly
             .instances
             .iter_mut()
-            .find(|part| part.id == instance)
+            .find(|part| &part.id == instance)
             .ok_or_else(|| "Assembly instance unavailable.".to_string())?;
-        for (coordinate, delta) in placement.transform.translation_mm.iter_mut().zip(delta_mm) {
-            *coordinate += delta;
+        match self {
+            Self::MoveInstance { delta_mm, .. } => {
+                for (coordinate, delta) in
+                    placement.transform.translation_mm.iter_mut().zip(delta_mm)
+                {
+                    *coordinate += delta;
+                }
+            }
+            Self::RotateInstance { rotation_xyzw, .. } => {
+                if (rotation_xyzw.iter().map(|axis| axis * axis).sum::<f64>() - 1.).abs() > 1e-6 {
+                    return Err("Assembly rotation must be a unit quaternion.".into());
+                }
+                placement.transform.rotation_xyzw = rotation_xyzw;
+            }
+            _ => unreachable!("the edit has an assembly instance"),
         }
         Ok(())
     }
@@ -699,31 +1347,20 @@ fn merge_nets(
     Ok(retained_id)
 }
 
-fn physical_dependencies(authored: &AuthoredAssembly) -> HashSet<&Id> {
-    let mut fixed = HashSet::new();
-    for mount in authored.mounts.iter().flatten() {
-        fixed.extend([&mount.instance, &mount.board]);
-    }
-    for wire in authored.jumpers.iter().flatten() {
-        fixed.extend([&wire.start.board, &wire.end.board]);
-        fixed.extend(wire.frame.as_ref());
-        fixed.extend(
-            wire.points
-                .iter()
-                .flatten()
-                .filter_map(|point| point.frame.as_ref()),
-        );
-    }
+fn fixed_placements(assembly: &Assembly) -> HashSet<&Id> {
+    let mut fixed = constrained_placements(assembly);
+    fixed.extend(
+        assembly
+            .instances
+            .iter()
+            .filter(|part| part.parent.is_some())
+            .map(|part| &part.id),
+    );
     fixed
 }
 
-fn fixed_placements(assembly: &Assembly) -> HashSet<&Id> {
+fn constrained_placements(assembly: &Assembly) -> HashSet<&Id> {
     let mut fixed = HashSet::new();
-    for part in &assembly.instances {
-        if let Some(parent) = &part.parent {
-            fixed.extend([&part.id, parent]);
-        }
-    }
     for constraint in assembly.constraints.iter().flatten() {
         fixed.extend([&constraint.from.instance, &constraint.to.instance]);
     }
@@ -737,6 +1374,19 @@ fn fixed_placements(assembly: &Assembly) -> HashSet<&Id> {
                 .iter()
                 .map(|placement| &placement.instance),
         );
+    }
+    let parents = assembly
+        .instances
+        .iter()
+        .map(|part| (&part.id, part.parent.as_ref()))
+        .collect::<std::collections::HashMap<_, _>>();
+    let mut ancestors: Vec<_> = fixed.iter().copied().collect();
+    while let Some(child) = ancestors.pop() {
+        if let Some(parent) = parents.get(child).copied().flatten() {
+            if fixed.insert(parent) {
+                ancestors.push(parent);
+            }
+        }
     }
     fixed
 }
@@ -775,6 +1425,20 @@ fn schematic_view(schematic: &Schematic, authored: Option<&AuthoredSchematic>) -
     json!({
         "kind": "schematic",
         "sheets": schematic.sheets.iter().map(|sheet| json!({"id": sheet.id, "name": sheet.name})).collect::<Vec<_>>(),
+        "annotations": schematic.annotations.iter().flatten().map(|annotation| json!({
+            "id": annotation.id, "sheet": annotation.sheet, "text": annotation.text, "position": coordinates(annotation.position_nm),
+        })).collect::<Vec<_>>(),
+        "instances": schematic.instances.iter().map(|part| json!({
+            "id": part.id, "reference": part.reference,
+            "component": part.component.component, "revision": part.component.revision,
+            "variant": part.component.variant, "library": part.component.library.library.resource,
+            "requested_current_limit_ampere": part.extensions.as_ref()
+                .and_then(|properties| properties.values().get(REQUESTED_CURRENT_LIMIT))
+                .and_then(Value::as_number).map(ToString::to_string),
+            "parameters": part.parameters.iter().flatten().map(|parameter| json!({
+                "id": parameter.id, "value": parameter.value.to_string(), "unit": parameter.unit,
+            })).collect::<Vec<_>>(),
+        })).collect::<Vec<_>>(),
         "symbols": schematic.instances.iter().flat_map(|part| part.units.iter().map(|unit| json!({
             "instance": part.id, "reference": part.reference, "placement": unit.id,
             "component": part.component.component, "revision": part.component.revision,
@@ -810,12 +1474,19 @@ fn assembly_view(
     authored: Option<&AuthoredAssembly>,
 ) -> cirnet_project_manager::format::Result<Value> {
     let world = assembly.world_transforms(None)?;
-    let mut fixed = fixed_placements(assembly);
-    if let Some(authored) = authored {
-        fixed.extend(physical_dependencies(authored));
-    }
+    let fixed = fixed_placements(assembly);
+    let constrained = constrained_placements(assembly);
+    let jumpers = authored
+        .and_then(|document| document.jumpers.as_deref())
+        .unwrap_or_default();
+    let links = assembly
+        .extensions
+        .as_ref()
+        .and_then(|properties| properties.values().get(ASSEMBLY_PHYSICAL_LINKS_EXTENSION));
     Ok(json!({
         "kind": "assembly",
+        "jumpers": jumpers,
+        "physical_links": links,
         "placements": assembly.instances.iter().map(|placement| {
             let transform = world[&placement.id];
             let board = authored.and_then(|document| document.boards.iter().flatten().find(|board| board.instance == placement.id));
@@ -833,6 +1504,11 @@ fn assembly_view(
                 ],
                 "component": component.map(|part| json!({"id": part.component, "revision": part.revision,
                     "variant": part.variant, "library": part.library.library.resource})),
+                "schematic_instance": placement.schematic.as_ref().map(|reference| reference.instance.clone()),
+                "instrument": placement.extensions.as_ref().and_then(|properties| properties.values().get(BENCH_INSTRUMENT))
+                    .and_then(Value::as_str).filter(|kind| matches!(*kind, "OSCILLOSCOPE" | "GENERATOR")),
+                "annotation": placement.extensions.as_ref().and_then(|properties| properties.values().get(BOARD_ANNOTATION)),
+                "parent": placement.parent,
                 "board": board.map(|row| json!({"id": row.board.board, "revision": row.board.revision, "library": row.board.library.library.resource})),
                 "physical": physical.is_some(),
                 "package": physical.map(|part| json!({"id": part.package, "revision": part.package_revision})),
@@ -840,6 +1516,7 @@ fn assembly_view(
                     .map(|(id, revision)| json!({"id": id, "revision": revision})),
                 "mount": mount,
                 "movable": !fixed.contains(&placement.id),
+                "releasable": mount.is_some() && !constrained.contains(&placement.id),
             })
         }).collect::<Vec<_>>(),
     }))
@@ -849,6 +1526,124 @@ fn assembly_view(
 mod tests {
     use super::*;
     use cirnet_project_manager::format::Limits;
+
+    #[test]
+    fn removing_a_board_preserves_the_note_world_pose() {
+        let mut assembly: Assembly = serde_json::from_value(json!({
+            "name":"Workbench",
+            "instances":[
+                {"id":"table","transform":{
+                    "translation_mm":[2.0,0.0,4.0],"rotation_xyzw":[0.0,0.0,0.0,1.0],"scale":[1.0,1.0,1.0]}},
+                {"id":"board","parent":"table","transform":{
+                    "translation_mm":[15.0,1.0,3.0],"rotation_xyzw":[0.0,0.7071067811865475,0.0,0.7071067811865476],
+                    "scale":[1.0,1.0,1.0]}},
+                {"id":"note","parent":"board","transform":{
+                    "translation_mm":[3.0,5.0,7.0],"rotation_xyzw":[0.0,0.0,0.0,1.0],"scale":[1.0,1.0,1.0]},
+                 "extensions":{"cirnet.board-annotation":{"version":1,"text":"5 V","fontSizeMm":4,
+                    "textColor":"#123456","backgroundColor":"#ffffff","paddingMm":1}}}
+            ]
+        }))
+        .unwrap();
+        let board = Id::new("board").unwrap();
+        let note = Id::new("note").unwrap();
+        let before = assembly.world_transforms(None).unwrap()[&note];
+        remove_placement(&mut assembly, &board, true).unwrap();
+        let world = assembly.world_transforms(None).unwrap();
+        assert!(!world.contains_key(&board));
+        let saved = assembly
+            .instances
+            .iter()
+            .find(|part| part.id == note)
+            .unwrap();
+        assert_eq!(saved.parent.as_ref().unwrap().as_str(), "table");
+        assert_eq!(
+            saved.extensions.as_ref().unwrap().values()[BOARD_ANNOTATION]["text"],
+            "5 V"
+        );
+        for (saved, previous) in world[&note].iter().flatten().zip(before.iter().flatten()) {
+            assert!((saved - previous).abs() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn native_annotation_edits_preserve_plain_text_and_leave_electrical_instances_unchanged() {
+        let entry = schematic_entry();
+        let limits = Limits::default();
+        let fixture = include_bytes!("../../../e2e/lab/fixtures/native-and/schematic.cirsch");
+        let (mut document, extensions) =
+            EngineeringDocument::decode(&entry, fixture, &limits).unwrap();
+        let original: Value = serde_json::from_slice(fixture).unwrap();
+        let edit: DesignEdit = serde_json::from_value(json!({
+            "kind":"set_annotation", "id":"note", "sheet":"main", "position_nm":[12000,-15000],
+            "text":"Điện trở < 1 kΩ\n<b>plain</b>"
+        }))
+        .unwrap();
+        edit.apply(&mut document).unwrap();
+        let current = document.encode(&entry, extensions, &limits).unwrap();
+        let saved: Value = serde_json::from_slice(&current).unwrap();
+        let drawing = &saved["payload"]["schematic"];
+        assert_eq!(
+            drawing["instances"],
+            original["payload"]["schematic"]["instances"]
+        );
+        assert_eq!(drawing["nets"], original["payload"]["schematic"]["nets"]);
+        assert_eq!(
+            drawing["annotations"][0]["text"],
+            "Điện trở < 1 kΩ\n<b>plain</b>"
+        );
+        let edit: DesignEdit =
+            serde_json::from_value(json!({"kind":"remove_annotation","id":"note"})).unwrap();
+        edit.apply(&mut document).unwrap();
+        let EngineeringDocument::AuthoredSchematic(schematic) = document else {
+            panic!("Expected authored schematic")
+        };
+        assert!(schematic.schematic.annotations.unwrap().is_empty());
+    }
+
+    #[test]
+    fn editing_a_parameter_preserves_decimal_value_and_existing_tolerance() {
+        let entry = schematic_entry();
+        let mut source: Value = serde_json::from_slice(include_bytes!(
+            "../../../e2e/lab/fixtures/native-and/schematic.cirsch"
+        ))
+        .unwrap();
+        let instance = source["payload"]["schematic"]["instances"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|row| row["id"] == "G")
+            .unwrap();
+        instance["parameters"][0]["tolerance_ppm"] = json!(15);
+        let entry = &entry;
+        let limits = &Limits::default();
+        let (mut document, _) =
+            EngineeringDocument::decode(entry, &serde_json::to_vec(&source).unwrap(), limits)
+                .unwrap();
+        let request = |unit| {
+            serde_json::from_value::<DesignEdit>(json!({
+                "kind":"set_component_parameter","instance":"G","parameter":"delay",
+                "value":"9e-9","unit":unit
+            }))
+            .unwrap()
+        };
+        assert!(request("volt").apply(&mut document).is_err());
+        request("second").apply(&mut document).unwrap();
+        let EngineeringDocument::AuthoredSchematic(schematic) = document else {
+            panic!("An authored schematic is required");
+        };
+        let parameters = schematic
+            .schematic
+            .instances
+            .iter()
+            .find(|part| part.id.as_str() == "G")
+            .unwrap()
+            .parameters
+            .as_ref()
+            .unwrap();
+        assert_eq!(parameters.len(), 1);
+        assert_eq!(parameters[0].value.as_f64(), Some(9e-9));
+        assert_eq!(parameters[0].tolerance_ppm, Some(15));
+    }
 
     #[test]
     fn connecting_compatible_nets_retargets_their_wires_and_declared_domain() {

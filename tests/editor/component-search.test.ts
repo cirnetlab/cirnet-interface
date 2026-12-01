@@ -5,7 +5,6 @@ import { nextTick } from 'vue'
 import { searchComponents } from '../../src/data/componentSearch'
 import { getPartForType } from '../../src/data/partCatalog'
 import { ribbonGroups } from '../../src/data/ribbon'
-import { useCircuitStore } from '../../src/stores/documents/circuit'
 import { useWorkspaceStore } from '../../src/stores/workbench/workspace'
 import { useUiStore } from '../../src/stores/workbench/ui'
 import { loadSfc, mountSfc, dispatch } from '../helpers/vueSfc'
@@ -30,8 +29,9 @@ test('palette Search, clear and Escape preserve selection/placement and expose e
   Object.defineProperty(globalThis, 'requestAnimationFrame', { configurable: true, value: (cb: FrameRequestCallback) => setTimeout(cb, 0) as unknown as number })
   Object.defineProperty(globalThis, 'cancelAnimationFrame', { configurable: true, value: (id: number) => clearTimeout(id) })
   const pinia = createPinia(); setActivePinia(pinia)
-  const circuit = useCircuitStore(), workspace = useWorkspaceStore(), ui = useUiStore()
-  circuit.createDraft(); const id = circuit.placeModule('RESISTOR_AXIAL', { x: 0, y: 0, z: 0 }); workspace.selectModule(id)
+  const workspace = useWorkspaceStore(), ui = useUiStore()
+  const id = 'selected-placement'
+  workspace.selectModule(id)
   ui.activeRibbonGroup = 'logic'
   let view: ReturnType<typeof mountSfc> | undefined
   try {
@@ -57,6 +57,7 @@ test('palette Search, clear and Escape preserve selection/placement and expose e
 })
 
 test('palette Search belongs only to Logic and Arithmetic and never searches outside its active menu', async () => {
+  const requested: string[] = []
   const globals = ['document','window','ResizeObserver','requestAnimationFrame','cancelAnimationFrame'] as const
   const saved = globals.map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const)
   Object.defineProperty(globalThis, 'document', { configurable: true, value: Object.assign(new EventTarget(), { activeElement: null, querySelector() { return null } }) })
@@ -68,7 +69,9 @@ test('palette Search belongs only to Logic and Arithmetic and never searches out
   const workspace = useWorkspaceStore(), ui = useUiStore()
   let view: ReturnType<typeof mountSfc> | undefined
   try {
-    view = mountSfc(await loadSfc('components/workbench/palette/ComponentRibbon.vue'), pinia)
+    view = mountSfc(await loadSfc('components/workbench/palette/ComponentRibbon.vue'), pinia, {
+      onComponent: (type: string) => requested.push(type),
+    })
     for (const [groupId, hasSearch] of [
       ['structure', false], ['passive', false], ['active', false], ['output', false], ['input', false],
       ['logic', true], ['arithmetic', true], ['display', false], ['instruments', false], ['notation', false],
@@ -99,12 +102,12 @@ test('palette Search belongs only to Logic and Arithmetic and never searches out
     const type = result[0]!.props['data-component-type'] as string
     const transfer = new Map<string, string>()
     ;(result[0]!.props.onDragstart as (e: unknown) => void)({ dataTransfer: { setData: (key: string, value: string) => transfer.set(key, value), effectAllowed: '' }, preventDefault() {} })
-    assert.equal(transfer.get('application/x-cirnet-component'), type)
-    assert.equal(transfer.get('application/x-netcircuit-component'), type)
-    assert.equal(workspace.placementType, type)
+    assert.deepEqual([...transfer], [['application/x-cirnet-component', type]])
+    assert.deepEqual(requested, [])
+    assert.equal(workspace.placementType, 'CAPACITOR_CERAMIC')
     ;(view.find('input', 'aria-label', 'Search components').props.onKeydown as (e: unknown) => void)({ key: 'Enter', preventDefault() {}, stopPropagation() {} })
     await nextTick()
-    assert.equal(workspace.placementType, type, 'Enter places the selected in-menu result')
+    assert.deepEqual(requested, [type], 'Enter requests native placement of the selected result')
     assert.equal(ui.activeRibbonGroup, null)
   } finally {
     view?.app.unmount()

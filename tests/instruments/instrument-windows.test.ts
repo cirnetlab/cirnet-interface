@@ -7,9 +7,9 @@ import { build } from 'esbuild'
 import { parse, compileScript } from 'vue/compiler-sfc'
 import { createSSRApp, h, type Component } from 'vue'
 import { renderToString } from 'vue/server-renderer'
-import { createPinia } from 'pinia'
+import { createPinia, setActivePinia } from 'pinia'
 import { useInstrumentStore } from '../../src/stores/lab/instrument'
-import { useCircuitStore } from '../../src/stores/documents/circuit'
+import { useNativeWorkbench } from '../../src/composables/workbench/useNativeWorkbench'
 import { useUiStore } from '../../src/stores/workbench/ui'
 import { windowDefinitions } from '../../src/types/windows'
 import { CH1_COLOR, CH2_COLOR, SCOPE_KEYS, SCOPE_LABELS } from '../../src/data/instrumentVisuals'
@@ -33,12 +33,17 @@ async function windowComponent(name: string): Promise<Component> {
 
 async function renderWindow(name: string, channels: string[] = []) {
   const component = await windowComponent(name), pinia = createPinia()
-  const instrument = useInstrumentStore(pinia), circuit = useCircuitStore(pinia)
-  circuit.createDraft('Instrument visual test')
+  setActivePinia(pinia)
+  const instrument = useInstrumentStore(pinia), native = useNativeWorkbench()
+  const drawing = { kind: 'schematic' as const, sheets: [], symbols: [], points: [], wires: [] }
+  let edits = 0
+  native.setSchematic('main', drawing, () => { edits++ })
   instrument.monitor.channels = channels
-  const before = JSON.stringify({ instrument: instrument.$state, circuit: circuit.$state })
+  const before = JSON.stringify({ instrument: instrument.$state, drawing })
   const html = await renderToString(createSSRApp({ render: () => h(component) }).use(pinia))
-  assert.equal(JSON.stringify({ instrument: instrument.$state, circuit: circuit.$state }), before, 'rendering must not create acquisition state, samples or graph edits')
+  assert.equal(JSON.stringify({ instrument: instrument.$state, drawing: native.nativeSchematic.value }), before,
+    'rendering must not create acquisition state, samples or document edits')
+  assert.equal(edits, 0)
   return html
 }
 

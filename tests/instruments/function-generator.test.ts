@@ -7,29 +7,22 @@ import { generatorScreenArtwork, generatorLegendsArtwork, instrumentArtworkSvg }
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { Box3, Group, Mesh, MeshBasicMaterial, MeshStandardMaterial, PlaneGeometry, Vector3 } from 'three'
-import { createPinia, setActivePinia } from 'pinia'
+import { MM_TO_WORLD } from '../../src/data/partCatalog'
 import { buildComponent, disposeObject } from '../../src/three/ComponentModel'
 import { getDefinition } from '../../src/data/editorCatalog'
 import { ribbonGroups } from '../../src/data/ribbon'
-import { useCircuitStore } from '../../src/stores/documents/circuit'
 import { createSceneManager } from '../../src/three/scene/SceneManager'
 import { assertSupportedChassis } from '../helpers/instrument-chassis'
 
 const keys = ['waveform_button', 'sweep_button', 'vco_button', 'counter_button', 'system_button', 'utility_button', 'ch1_button', 'ok_button', 'ch2_button']
 export const generatorNodes = ['screen', 'encoder_knob', 'power_button', 'tilt_stand', 'brand_owl', 'front_legends', 'encoder_led_arc', ...keys, 'left_button', 'right_button', ...Array.from({ length: 6 }, (_, i) => `soft_key_${i + 1}`), 'ch1_output', 'ch2_output', 'sync_counter']
 
-test('two-channel generator is placeable and uses existing transform history without electrical ports', () => {
+test('two-channel generator remains a palette model without electrical ports', () => {
   const definition = getDefinition('GENERATOR')
   assert.ok(definition)
   assert.equal(definition.visualOnly, true); assert.deepEqual(definition.ports, []); assert.deepEqual(definition.parameters, [])
   assert.deepEqual(definition.size, [6, 3.6, 2.8])
   assert.equal(ribbonGroups.find(g => g.id === 'instruments')!.items.find(i => i.type === 'GENERATOR')!.window, undefined)
-  setActivePinia(createPinia()); const store = useCircuitStore(); store.createDraft()
-  const id = store.placeModule('GENERATOR', { x: 2, y: 0, z: -1 })
-  store.moveModule(id, { x: 4, y: 0, z: 3 }); store.rotateModule(id)
-  assert.equal(store.graph!.modules[0].rotation, 90)
-  store.undo(); store.undo(); assert.deepEqual(store.graph!.modules[0].position, { x: 2, y: 0, z: -1 })
-  assert.deepEqual(store.graph!.connections, [])
 })
 
 test('generator preserves reference control layout, independent screen, encoder pivot, stand and realtime budget', () => {
@@ -80,13 +73,23 @@ test('generator preserves reference control layout, independent screen, encoder 
   } finally { disposeObject(model) }
 })
 
-test('generator supports selected-object gizmo after graph movement and yaw', () => {
+test('generator supports the existing gizmo after native assembly movement and yaw', () => {
   const manager = createSceneManager({ renderer: { setSize() {}, render() {}, dispose() {} }, requestFrame: () => 1, cancelFrame() {} })
   try {
     manager.resize(1000, 700)
-    manager.syncGraph({ schema_version: '1.0', circuit_id: 'fg', modules: [{ id: 'FG', type: 'GENERATOR', position: { x: 2, y: 0, z: 1 }, rotation: 45 }], connections: [] })
-    manager.highlight('FG'); assert.ok(manager.gizmoHandlePosition('xz')); assert.ok(manager.gizmoHandlePosition('rotate-y'))
-    assert.ok(manager.models.get('FG')!.getObjectByName('encoder_knob'))
+    const initial = { id: 'FG', type: 'GENERATOR', position: [2 / MM_TO_WORLD, 0, -1 / MM_TO_WORLD] as const }
+    manager.showAssemblyPlacements([initial], [])
+    manager.showAssemblyPlacements([{ ...initial, position: [4 / MM_TO_WORLD, 0, 3 / MM_TO_WORLD],
+      transform: [0, 0, 1, 0, 1, 0, -1, 0, 0] }], ['FG'])
+    manager.setAssemblyGizmo('FG')
+    assert.ok(manager.gizmoHandlePosition('xz')); assert.ok(manager.gizmoHandlePosition('rotate-y'))
+    const model = manager.scene.getObjectByName('native-assembly')!.children[0]!
+    assert.ok(model.getObjectByName('encoder_knob'))
+    assert.deepEqual(model.getWorldPosition(new Vector3()).toArray(), [4, 0, 3])
+    assert.ok(model.getWorldDirection(new Vector3()).distanceTo(new Vector3(1, 0, 0)) < 1e-8)
+    manager.showAssemblyPlacements([initial], [])
+    assert.deepEqual(model.getWorldPosition(new Vector3()).toArray(), [2, 0, -1])
+    assert.equal(manager.scene.getObjectByName('committed-wires')!.children.length, 0)
   } finally { manager.dispose() }
 })
 

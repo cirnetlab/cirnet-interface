@@ -1,9 +1,6 @@
-import type {PreRunConfiguration} from '../../application/instruments/configuration'
 import { StoreScopeMap } from '../../services/session/storeScope'
 import { defineStore } from 'pinia'
-import type { CircuitGraph } from '../../types/circuit'
 import type { Experiment, ExperimentInput } from '../../types/experiment'
-import type { CaptureConfiguration } from '../../types/lab'
 import type { QueueState } from '@cirnet/contracts/dto'
 import type { AssignmentView } from '../../types/assignment'
 import type { StationDescriptor } from '../../types/station'
@@ -93,23 +90,15 @@ export const useExperimentStore=defineStore('experiment',{
       try { const values=await assignmentsApi.list(scope.signal); if(scope.active()) this.assignments=values }
       catch(error) {if(scope.active()) presentation.get(this)?.log(errorMessage(error),'error')}
     },
-    async run(graph:CircuitGraph|null,target:StationDescriptor|null,capture?:CaptureConfiguration,savedReference?:{document_id:string;revision:number}|null,configuration?:PreRunConfiguration):Promise<boolean> {
-      if(this.busy||!canStationExecute(target)) return false
-      if(!target) return false
-      if(target.mode==='hardware'&&!this.assignmentId) {this.error='Select an assignment for physical execution.';return false}
-      if(target.mode==='simulation'&&!graph) {this.error='Open a circuit before virtual execution.';return false}
+    async runPhysical(target:StationDescriptor,body:ExperimentInput):Promise<boolean> {
+      if(this.busy||target.mode!=='hardware'||!canStationExecute(target)||body.station_id!==target.station_id) return false
+      if(!body.assignment_id) {this.error='Select an assignment for physical execution.';return false}
       this.error=null;this.activeId=null;this.requestSelectionVersion=this.selectionVersion;presentation.get(this)?.useCapture(null)
-      const body=JSON.parse(JSON.stringify({station_id:target.station_id,
-        ...(this.assignmentId?{assignment_id:this.assignmentId}:{}),
-        ...(target.mode==='simulation'?(savedReference?{circuit_document_id:savedReference.document_id,circuit_revision:savedReference.revision}:{circuit_graph:graph}):{}),
-        ...((configuration?.capture_config??capture)?{capture_config:configuration?.capture_config??capture}:{}),
-        ...(configuration?.clock_config?{clock_config:configuration.clock_config}:{}),
-        ...(configuration?.generator_config?{generator_config:configuration.generator_config}:{}),
-        ...(configuration?.test_vectors?{test_vectors:configuration.test_vectors}:{})})) as ExperimentInput
       return this.lifecycle().run(body)
     },
     async runVirtualDocument(target:StationDescriptor,body:ExperimentInput):Promise<boolean> {
-      if(this.busy||target.mode!=='simulation'||!canStationExecute(target)) return false
+      if(this.busy||target.mode!=='simulation'||!canStationExecute(target)||
+        body.station_id!==target.station_id||!body.circuit_document_id||!body.circuit_revision) return false
       this.error=null;this.activeId=null;this.requestSelectionVersion=this.selectionVersion;presentation.get(this)?.useCapture(null)
       return this.lifecycle().run(body,virtualDigitalApi.createExperiment)
     },

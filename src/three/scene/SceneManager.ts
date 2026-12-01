@@ -6,21 +6,21 @@ import { getDefinition } from '../../data/editorCatalog'
 import { moduleWorldPose } from '../../electrical/mounting/modulePose'
 import type { MountCandidate } from '../../electrical/mounting/mounting'
 import { applyPackageSimulation, setPackagePinHighlight } from '../package/PackageModel'
-import { getPartForType, getPartForModule, physicalDescriptorForPart, type PartDefinition } from '../../data/partCatalog'
+import { getPartForType, getPartForModule, physicalDescriptorForPart } from '../../data/partCatalog'
 import { canUpdatePackageAppearance, updatePackageAppearance } from '../package/PackageModel'
-import { drawFlexibleFootprint, updateFlexiblePackageGeometry } from '../package/FlexiblePackageGeometry'
-import { updateMountedPackageInsertion, updateRigidPackageInsertion } from '../package/MountedPackageInsertion'
+import { updateFlexiblePackageGeometry } from '../package/FlexiblePackageGeometry'
+import { updateMountedPackageInsertion } from '../package/MountedPackageInsertion'
 import { updateLabelModel } from '../labels/LabelModel'
 import { synchronizeLabelBoardPoses } from '../../geometry/placement/labelBoardPose'
 import { displaySegmentsFromPinEvidence, type ObservedPinLevels } from '../package/DisplayPinEvidence'
 import type { ContactControlHit } from '../../editor/interaction/contactInteraction'
 import { MM_TO_WORLD } from '../../data/partCatalog'
 import { MeshBasicMaterial, SphereGeometry } from 'three'
-import { isFlexibleMount, type FlexibleGeometry } from '../../electrical/mounting/flexibleGeometry'
+import { isFlexibleMount } from '../../electrical/mounting/flexibleGeometry'
 import { createStudioEnvironment } from '../StudioEnvironment'
 import type { WebGLRenderer } from 'three'
 import { setPackagePinLabels } from '../package/PackagePinLabels'
-import type { CircuitGraph, CircuitModule, Point3, WireIdentity, WireVisual } from '../../types/circuit'
+import type { Point3, WireIdentity, WireVisual } from '../../types/circuit'
 import { contactFromInstance, getBreadboardContact, getBreadboardTopology } from '../../electrical/connectivity/BreadboardTopology'
 import { parseEndpoint } from '../../electrical/connectivity/endpoints'
 import { wireClearance, type SolvedWireRoute, type WireRouteContext } from '../../wires/routing/wireRouting'
@@ -29,8 +29,10 @@ import { createTechnicalGrid, updateTechnicalGrid } from './TechnicalGrid'
 import { Box3, Line3 } from 'three'
 import { createComponentTransformGizmo, type GizmoObstacle, type TransformHandle } from '../selection/ComponentTransformGizmo'
 import { applyPowerSupplyControls, supplyControlPatch, type SupplyControl } from '../instruments/PowerSupplyModel'
-import { createWireLayer } from '../wires/WireLayer'
+import type { SceneComponent } from './SceneContent'
+import { createWireLayer, type WireLayerConnection } from '../wires/WireLayer'
 import { createSelectionPreview } from '../selection/SelectionPreview'
+import { createAssemblyScene, type AssemblyEndpoint, type AssemblyPlacementView } from './AssemblyScene'
 import { createScenePicking } from './ScenePicking'
 import { createSceneClipping } from './SceneClipping'
 import { createFramingBounds, solveOverview, solveArea, type FramingSnapshot, type NdcRect } from '../camera/CameraFraming'
@@ -71,16 +73,19 @@ export function createSceneManager({ renderer, canvas, onBeforeRender, onRender,
   light.shadow.bias = -0.0005
   light.shadow.normalBias = 0.002
   const fillLight = new DirectionalLight('#a8c7e8', 0.75); fillLight.position.set(6, 8, -6)
-  const content = new Group(), models = new Map<string, Group>(), modules = new Map<string, CircuitModule>()
-  const assemblyMarkers = new Group()
-  content.add(assemblyMarkers)
+  const content = new Group(), models = new Map<string, Group>(), modules = new Map<string, SceneComponent>()
+  const assembly = createAssemblyScene()
+  content.add(assembly.root)
   const mountPreview = new Group(); mountPreview.userData.ignorePick = true; scene.add(mountPreview)
   const r = .045
   const mountMarkerGeometry = new BufferGeometry().setFromPoints([new Vector3(-r, 0, -r), new Vector3(r, 0, -r), new Vector3(r, 0, r), new Vector3(-r, 0, r)])
   const mountMarkerValid = new LineBasicMaterial({ color: '#58e69c', depthTest: false }), mountMarkerInvalid = new LineBasicMaterial({ color: '#ff706b', depthTest: false })
   const clearMountPreview = () => mountPreview.clear()
+  const assemblyEndpoints = new Map<string, AssemblyEndpoint>()
   const endpointPosition = (endpoint: string): Vector3 | null => {
     if (disposed) return null
+    const native = assemblyEndpoints.get(endpoint)
+    if (native) return assembly.endpointPosition(native)
     const parsed = parseEndpoint(endpoint)
     if (!parsed) return null
     const id = parsed.moduleId, model = models.get(id), module = modules.get(id)
@@ -93,7 +98,7 @@ export function createSceneManager({ renderer, canvas, onBeforeRender, onRender,
     const resolved = model?.userData.resolvedPinAnchors?.[name] as [number,number,number] | undefined
     return model && module && port ? model.localToWorld(resolved ? new Vector3(...resolved) : portAnchor(module.type, port)) : null
   }
-  const modulePose = (id: string): CircuitModule | null => {
+  const modulePose = (id: string): SceneComponent | null => {
     const module = modules.get(id), model = models.get(id)
     return module && model ? { ...module, position: { x: model.position.x, y: model.position.y, z: model.position.z }, rotation: model.rotation.y * 180 / Math.PI } : null
   }
@@ -107,12 +112,20 @@ export function createSceneManager({ renderer, canvas, onBeforeRender, onRender,
       if (model) { applyPose(model, moduleWorldPose(child, poses)); wireLayer.updateModule(child.id) }
     }
   }
-  const routeContext: WireRouteContext = { modulePose, endpoint: value => {
+  const routeContext: WireRouteContext = { modulePose: id => modulePose(id) ?? assembly.routingPose(id), endpoint: value => {
+    const native = assemblyEndpoints.get(value)
+    if (native) {
+      const position = assembly.endpointPosition(native)
+      const boardId = native.kind === 'contact' ? native.instance : assembly.parentOf(native.instance)
+      const board = boardId && assembly.routingPose(boardId)
+      return position ? { endpoint: value, position, ...(board && getBreadboardTopology(board.type) ? { contactModuleId: board.id } : {}) } : null
+    }
     const position = endpointPosition(value), parsed = parseEndpoint(value)
     const boardId = parsed && (parsed.kind === 'contact' ? parsed.moduleId : modules.get(parsed.moduleId)?.mount?.boardId)
     return position && parsed ? { endpoint: value, position, ...(boardId ? { contactModuleId: boardId } : {}) } : null
   } }
-  const wireLayer = createWireLayer(endpointPosition, routeContext), wires = wireLayer.group
+  const wireLayer = createWireLayer(endpointPosition, routeContext,
+    endpoint => assemblyEndpoints.get(endpoint)?.instance ?? endpoint.split('.')[0]), wires = wireLayer.group
   const contactHover = new LineLoop(new BufferGeometry().setFromPoints([new Vector3(-.043, 0, -.043), new Vector3(.043, 0, -.043), new Vector3(.043, 0, .043), new Vector3(-.043, 0, .043)]), new LineBasicMaterial({ color: '#f1cd77' }))
   contactHover.name = 'contact-hover'; contactHover.visible = false; contactHover.userData.ignorePick = true
   scene.add(grid, ambient, light, fillLight, content, wires, wireLayer.tools, contactHover)
@@ -136,14 +149,19 @@ export function createSceneManager({ renderer, canvas, onBeforeRender, onRender,
   const selectionPreview = createSelectionPreview(() => contentChanged()); scene.add(selectionPreview.root)
   let gizmoObstacles: GizmoObstacle[] = []
   let gizmoLayoutRevision = 0
-  const gizmoModel = () => ghost ? ghostModule?.type === 'LABEL' ? undefined : ghost : highlightedId ? models.get(highlightedId) : undefined
+  let assemblyGizmoTarget: string | undefined
+  const gizmoModel = () => {
+    if (assemblyGizmoTarget) return assembly.getModel(assemblyGizmoTarget)
+    if (ghost) return ghostModule?.type === 'LABEL' ? undefined : ghost
+    return highlightedId ? models.get(highlightedId) : undefined
+  }
   const updateGizmo = () => {ensureProjection();gizmo.update(gizmoModel(), models.values(), camera, width, height, gizmoObstacles, gizmoLayoutRevision);updateFlexibleHandles()}
   const raycaster = new Raycaster()
   let width = 1, height = 1, sized = false, frame: number | null = null, disposed = false, visible = false, suspended = false, pointerLocked = false
   let bufferWidth = 0, bufferHeight = 0
   let lastDrawDuration = 0, drawTiming: ReturnType<typeof setTimeout> | undefined
   let ghost: Group | null = null
-  let ghostModule: CircuitModule | null = null
+  let ghostModule: SceneComponent | null = null
   // Explicit rendering roots exclude the technical grid, picking proxies and
   // editor helpers. Wire tools mix helpers with real in-progress wire geometry.
   const clipping = createSceneClipping(camera, () => [content, wires, selectionPreview.root,
@@ -151,7 +169,7 @@ export function createSceneManager({ renderer, canvas, onBeforeRender, onRender,
     ...wireLayer.tools.children.filter(object => object.name === 'wire-drawing-preview' || object.name === 'wire-duplicate-preview')])
   const ensureProjection = () => { wireLayer.flush(); clipping.ensureProjection() }
   const framing = createFramingBounds(() => [content,wires],camera)
-  let committedBounds:FramingSnapshot|undefined, framingDirty=true, transientPose=false, navigationTransaction=0, committedGraphSignature=''
+  let committedBounds:FramingSnapshot|undefined, framingDirty=true, transientPose=false, navigationTransaction=0, committedContentSignature=''
   const captureCommittedBounds = () => {wireLayer.flush();framing.invalidate();committedBounds=framing.snapshot(camera);framingDirty=false}
   const committedSnapshot = () => {if(!committedBounds||framingDirty&&!transientPose)captureCommittedBounds();return committedBounds!}
   let highlightedPinModel: Group | null = null
@@ -311,6 +329,10 @@ export function createSceneManager({ renderer, canvas, onBeforeRender, onRender,
     })
   }
   const contentChanged = () => { clipping.invalidateBounds(); schedule() }
+  const refreshAssemblyWires = (id: string) => {
+    for (const { placement } of assembly.dependentPlacements(id)) wireLayer.updateModule(placement.id)
+    contentChanged()
+  }
   const committedContentChanged = () => {framingDirty=true;contentChanged()}
   const controls = canvas ? new OrbitControls(camera, canvas) : undefined
   const updateControlsEnabled = () => { if (controls) controls.enabled = !disposed && visible && !suspended && !pointerLocked }
@@ -436,44 +458,9 @@ export function createSceneManager({ renderer, canvas, onBeforeRender, onRender,
     scene, camera, grid, models, wires,
     requestRender: schedule,
     endpointPosition,
-    showAssemblyPlacements(placements: readonly {
-      id: string
-      position: [number, number, number]
-      type?: string
-      part?: PartDefinition
-      flexible?: { part: PartDefinition; geometry: FlexibleGeometry }
-      rigid?: { boardType: string; contacts: { pinId: string; contactId: string }[] }
-      transform?: readonly [number,number,number,number,number,number,number,number,number]
-    }[], selected: string) {
-      for (const marker of [...assemblyMarkers.children]) {
-        marker.removeFromParent()
-        disposeObject(marker)
-      }
-      for (const placement of placements) {
-        const model = placement.type ? buildComponent({
-          id: placement.id, type: placement.type,
-          ...(placement.part ? { physicalDescriptor: physicalDescriptorForPart(placement.part) } : {}),
-        }) : undefined
-        const marker = model ?? new Mesh(new SphereGeometry(.12, 12, 8),
-            new MeshBasicMaterial({ color: placement.id === selected ? '#f1cd77' : '#71afe7' }))
-        const position = placement.position.map(value => value * MM_TO_WORLD)
-        if (model && placement.flexible) {
-          drawFlexibleFootprint(model, placement.flexible.part, placement.flexible.geometry)
-        }
-        if (model && placement.part && placement.rigid) {
-          updateRigidPackageInsertion(model, placement.part, placement.rigid.boardType, placement.rigid.contacts)
-        }
-        if (placement.transform) {
-          const [xx, xy, xz, yx, yy, yz, zx, zy, zz] = placement.transform
-          marker.matrixAutoUpdate = false
-          marker.matrix.set(xx, xy, xz, position[0], yx, yy, yz, position[1], zx, zy, zz, position[2], 0, 0, 0, 1)
-        } else {
-          marker.position.set(...placement.position).multiplyScalar(MM_TO_WORLD)
-        }
-        if (model && placement.id === selected) model.add(createSelectionOutline(model))
-        marker.userData.assemblyId = placement.id
-        assemblyMarkers.add(marker)
-      }
+    showAssemblyPlacements(placements: readonly AssemblyPlacementView[], selected: readonly string[]) {
+      if (disposed) return
+      assembly.show(placements, selected)
       framingDirty = true
       schedule()
     },
@@ -481,22 +468,66 @@ export function createSceneManager({ renderer, canvas, onBeforeRender, onRender,
       if (!validPointer(x, y)) return
       ray(x, y)
       scene.updateMatrixWorld(true)
-      let object: Object3D | null | undefined = raycaster.intersectObjects(assemblyMarkers.children, true)
-        .find(hit => !ignored(hit.object))?.object
-      while (object && object.parent !== assemblyMarkers) object = object.parent
-      return object?.userData.assemblyId
+      return assembly.pick(raycaster, ignored)
     },
-    previewAssemblyTranslation(id: string, origin: Vector3, delta: Vector3) {
-      const marker = assemblyMarkers.children.find(object => object.userData.assemblyId === id)
-      if (!marker) return
-      const position = origin.clone().add(delta)
-      if (marker.matrixAutoUpdate) marker.position.copy(position)
-      else {
-        marker.matrix.setPosition(position)
-        marker.matrixWorldNeedsUpdate = true
-      }
+    pickAssemblyEndpoint(x: number, y: number): AssemblyEndpoint | undefined {
+      if (!validPointer(x, y)) return
+      ray(x, y)
+      scene.updateMatrixWorld(true)
+      return assembly.pickEndpoint(raycaster, ignored)
+    },
+    pickAssemblySupplyControl(x: number, y: number) {
+      if (!validPointer(x, y)) return
+      ray(x, y)
+      scene.updateMatrixWorld(true)
+      return assembly.pickSupplyControl(raycaster, ignored)
+    },
+    previewAssemblySupplyControl(id: string, control: SupplyControl, value: number | boolean) {
+      if (!disposed && assembly.previewSupplyControl(id, control, value)) schedule()
+    },
+    selectAssemblyInRect(rect: ScreenRect): EditorSelection {
+      if (disposed) return { moduleIds: [], wires: [] }
+      ensureProjection()
+      camera.updateMatrixWorld()
+      scene.updateMatrixWorld(true)
+      const moduleIds = assembly.root.children.filter(model => {
+        const intersects = model.userData.assemblyBoard ? projectedBreadboardEnclosedInRect : projectedObjectIntersectsRect
+        return intersects(model, camera, width, height, rect)
+      }).map(model => String(model.userData.assemblyId))
+      const selectedWires = wireLayer.selectionMeshes()
+        .filter(({ mesh }) => projectedObjectIntersectsRect(mesh, camera, width, height, rect))
+        .map(({ wire }) => wire)
+      return { moduleIds, wires: selectedWires }
+    },
+    highlightAssemblyWires(wire: WireIdentity | undefined, selection: WireIdentity[]) {
+      if (disposed) return
+      wireLayer.highlight(wire ?? null)
+      wireLayer.highlightMany(selection)
       schedule()
     },
+    previewAssemblyTranslation(id: string, origin: Vector3, delta: Vector3) {
+      if (!disposed && assembly.translate(id, origin, delta)) refreshAssemblyWires(id)
+    },
+    previewAssemblyRotation(id: string, radians: number) {
+      if (!disposed && assembly.rotate(id, radians)) refreshAssemblyWires(id)
+    },
+    setAssemblyGizmo(id?: string) {
+      if (disposed) return
+      assemblyGizmoTarget = id
+      schedule()
+    },
+    syncAssemblyWires(endpoints: ReadonlyMap<string, AssemblyEndpoint>, wireViews: readonly WireLayerConnection[]) {
+      if (disposed) return
+      assemblyEndpoints.clear()
+      endpoints.forEach((endpoint, key) => assemblyEndpoints.set(key, endpoint))
+      wireLayer.sync(wireViews)
+      framingDirty = true
+      schedule()
+    },
+    registerAssemblyEndpoint(key: string, endpoint: AssemblyEndpoint) {
+      if (!disposed) assemblyEndpoints.set(key, endpoint)
+    },
+    assemblyRoutingPoint: assembly.framePosition,
     setFlexibleEditing(value:boolean){flexibleEditing=value;updateFlexibleHandles();schedule()},
     flexibleHandlePosition(handle:FlexibleHandle['handle']){updateFlexibleHandles();return flexibleHandles.visible?flexibleHandles.children.find(item=>item.userData.flexibleHandle===handle)?.position.clone()??null:null},
     pickFlexibleHandle(x:number,y:number):FlexibleHandle|null {
@@ -504,7 +535,7 @@ export function createSceneManager({ renderer, canvas, onBeforeRender, onRender,
       let best:FlexibleHandle|null=null,distance=12
       for(const marker of flexibleHandles.children){const p=screenPoint(marker.position),d=Math.hypot(x-p.x,y-p.y);if(p.visible&&d<distance){distance=d;best={id:marker.userData.id,handle:marker.userData.flexibleHandle,point:marker.position.clone()}}}return best
     },
-    previewFlexibleModule(module:CircuitModule){
+    previewFlexibleModule(module:SceneComponent){
       transientPose=true
       let model=models.get(module.id);if(!model||disposed)return
       const signature=JSON.stringify([module.type,module.properties,module.mount?.partId,module.mount?.partRevision,module.mount?.packageId,module.mount?.packageRevision,module.physicalDescriptor])
@@ -514,7 +545,7 @@ export function createSceneManager({ renderer, canvas, onBeforeRender, onRender,
       }
       updateFlexiblePackageGeometry(model,module,[...modules.values()]);applyPose(model,moduleWorldPose(module,[...modules.values()]));wireLayer.updateModule(module.id);updateFlexibleHandles();contentChanged()
     },
-    setFlexiblePreview(module:CircuitModule|null,context:CircuitModule[]=[],valid=true){
+    setFlexiblePreview(module:SceneComponent|null,context:SceneComponent[]=[],valid=true){
       if(disposed)return
       if(!module){if(flexibleGhost){flexibleGhost.removeFromParent();disposeObject(flexibleGhost);flexibleGhost=null}contentChanged();return}
       const signature=JSON.stringify([module.type,module.properties,module.mount?.partId,module.mount?.partRevision,module.mount?.packageId,module.mount?.packageRevision,module.physicalDescriptor])
@@ -542,16 +573,16 @@ export function createSceneManager({ renderer, canvas, onBeforeRender, onRender,
     clearGizmoHover() { if (disposed) return; gizmo.clearPlacementCapture(); if (gizmo.hover(null)) schedule() },
     activateGizmo(handle: TransformHandle | null) { if (disposed) return; updateGizmo(); gizmo.activate(handle, gizmoModel()); schedule() },
     setGizmoRotation(angle: number) { if (disposed) return; gizmo.setRotation(angle); schedule() },
-    syncGraph(next: CircuitGraph | null) {
+    syncScene(components: SceneComponent[], wireViews: readonly WireLayerConnection[]) {
       if (disposed) return
-      const signature=JSON.stringify(next),refreshBounds=signature!==committedGraphSignature||framingDirty||transientPose
+      const signature=JSON.stringify([components, wireViews]),refreshBounds=signature!==committedContentSignature||framingDirty||transientPose
       transientPose=false
       contactHover.visible = false
       gizmoLayoutRevision++
-      modules.clear(); for (const module of next?.modules ?? []) modules.set(module.id, module)
-      const ids = new Set(next?.modules.map((module) => module.id))
+      modules.clear(); for (const module of components) modules.set(module.id, module)
+      const ids = new Set(components.map((module) => module.id))
       for (const [id, model] of models) if (!ids.has(id)) { if (activeOutline?.id === id) removeActiveOutline(); removeMultiOutline(id); multiOutlineIds.delete(id); if (highlightedId === id) highlightedId = null; disposeObject(model); content.remove(model); models.delete(id) }
-      for (const module of next?.modules ?? []) {
+      for (const module of components) {
         let model = models.get(module.id)
         if(model&&!!model.userData.resolvedPinAnchors!==isFlexibleMount(module.mount)){
           if(activeOutline?.id===module.id)removeActiveOutline();removeMultiOutline(module.id);disposeObject(model);content.remove(model);models.delete(module.id);model=undefined
@@ -574,21 +605,21 @@ export function createSceneManager({ renderer, canvas, onBeforeRender, onRender,
           else if (model.userData.type === module.type && getDefinition(module.type)?.visual === 'supply') model.userData.signature = signature
           else { if (activeOutline?.id === module.id) removeActiveOutline(); removeMultiOutline(module.id); disposeObject(model); content.remove(model); models.delete(module.id); model = undefined }
         }
-        if (!model) { model = buildComponent(module, next!.modules); model.userData.onVisualChange = committedContentChanged; models.set(module.id, model); content.add(model) }
+        if (!model) { model = buildComponent(module, components); model.userData.onVisualChange = committedContentChanged; models.set(module.id, model); content.add(model) }
         const previousRevision = model.userData.visualGeometryRevision
-        updateFlexiblePackageGeometry(model, module, next!.modules)
-        updateMountedPackageInsertion(model, module, next!.modules)
+        updateFlexiblePackageGeometry(model, module, components)
+        updateMountedPackageInsertion(model, module, components)
         if (previousRevision !== model.userData.visualGeometryRevision) { if (activeOutline?.id === module.id) removeActiveOutline(); removeMultiOutline(module.id) }
-        applyPose(model, moduleWorldPose(module, next!.modules))
+        applyPose(model, moduleWorldPose(module, components))
         if (showPins) { const part = getPartForModule(module); if (part) setPackagePinLabels(model, part, null, true) }
       }
       attachOutline()
       attachMultiOutlines()
-      wireLayer.sync(next?.connections ?? [])
-      if(refreshBounds){captureCommittedBounds();navigation.resetCollision();committedGraphSignature=signature}
+      wireLayer.sync(wireViews)
+      if(refreshBounds){captureCommittedBounds();navigation.resetCollision();committedContentSignature=signature}
       contentChanged();notifyZoom()
     },
-    previewMove(id: string, position: Required<NonNullable<CircuitModule['position']>>) { const model = models.get(id); if (model && !disposed && [position.x, position.y, position.z].every(Number.isFinite)) { transientPose=true;model.position.set(position.x, position.y, position.z); model.updateMatrixWorld(true); previewMountedChildren(id); wireLayer.updateModule(id); contentChanged() } },
+    previewMove(id: string, position: Required<NonNullable<SceneComponent['position']>>) { const model = models.get(id); if (model && !disposed && [position.x, position.y, position.z].every(Number.isFinite)) { transientPose=true;model.position.set(position.x, position.y, position.z); model.updateMatrixWorld(true); previewMountedChildren(id); wireLayer.updateModule(id); contentChanged() } },
     previewRotation(id: string, degrees: number) { const model = models.get(id); if (model && !disposed && Number.isFinite(degrees)) { transientPose=true;model.rotation.y = (degrees % 360) * Math.PI / 180; model.updateMatrixWorld(true); previewMountedChildren(id); wireLayer.updateModule(id); contentChanged() } },
     setMountPreview(candidate: MountCandidate | null) {
       clearMountPreview()
@@ -624,12 +655,14 @@ export function createSceneManager({ renderer, canvas, onBeforeRender, onRender,
       if (!validPointer(x, y)) return null
       ray(x, y); scene.updateMatrixWorld(true)
       const boards = [...models].filter(([id]) => getBreadboardTopology(modules.get(id)!.type)).map(([, model]) => model)
+      for (const model of assembly.root.children) if (model.userData.assemblyBoard && model instanceof Group) boards.push(model)
       const hit = raycaster.intersectObjects(boards, true)[0]
       if (!hit) return null
-      const owner = pickOwner(hit.object), module = modules.get(owner.userData.id), topology = module && getBreadboardTopology(module.type)
+      const owner = pickOwner(hit.object), module = routeContext.modulePose(owner.userData.id), topology = module && getBreadboardTopology(module.type)
       if (!module || !topology) return null
-      const point = raycaster.ray.intersectPlane(new Plane(new Vector3(0, 1, 0), -(owner.position.y + topology.deckHeight + .15 * MM_TO_WORLD)), new Vector3())
-      return point ? { boardId: module.id, position: { x: point.x, y: point.y, z: point.z }, rotation: owner.rotation.y * 180 / Math.PI } : null
+      const point = raycaster.ray.intersectPlane(new Plane(new Vector3(0, 1, 0),
+        -((module.position?.y ?? 0) + topology.deckHeight + .15 * MM_TO_WORLD)), new Vector3())
+      return point ? { boardId: module.id, position: { x: point.x, y: point.y, z: point.z }, rotation: module.rotation ?? 0 } : null
     },
     pickContactControl(x: number, y: number): ContactControlHit | null {
       if (!validPointer(x, y)) return null
@@ -649,7 +682,7 @@ export function createSceneManager({ renderer, canvas, onBeforeRender, onRender,
         applyPowerSupplyControls(model, { ...module.properties, ...supplyControlPatch(module.type, control, value) }); model.updateMatrixWorld(true); contentChanged()
       }
     },
-    setGhost(type: string | null, position?: Required<NonNullable<CircuitModule['position']>>, rotation = 0, properties?: Record<string, unknown>) {
+    setGhost(type: string | null, position?: Required<NonNullable<SceneComponent['position']>>, rotation = 0, properties?: Record<string, unknown>) {
       if (disposed || !Number.isFinite(rotation) || (position && ![position.x, position.y, position.z].every(Number.isFinite))) return
       clipping.invalidateBounds()
       const part=type?getPartForType(type):undefined,physicalDescriptor=part?physicalDescriptorForPart(part):undefined
@@ -773,7 +806,7 @@ export function createSceneManager({ renderer, canvas, onBeforeRender, onRender,
     clearWireDrawing() { wireLayer.clearDrawing(); contentChanged() },
     previewWireDuplicate(wire: WireIdentity, visual: WireVisual, valid: boolean, fallback?: SolvedWireRoute | null) { wireLayer.previewDuplicate(wire, visual, valid, fallback); contentChanged() },
     clearWireDuplicate() { wireLayer.clearDuplicate(); contentChanged() },
-    setSelectionPreview(graph: CircuitGraph, selection: EditorSelection, valid: boolean, fallbackRoutes?: Parameters<ReturnType<typeof createSelectionPreview>['show']>[3]) { if (!disposed) { selectionPreview.show(graph, selection, valid, fallbackRoutes); contentChanged() } },
+    setSelectionPreview(components: SceneComponent[], wireViews: readonly WireLayerConnection[], selection: EditorSelection, valid: boolean, fallbackRoutes?: Parameters<ReturnType<typeof createSelectionPreview>['show']>[4]) { if (!disposed) { selectionPreview.show(components, wireViews, selection, valid, fallbackRoutes); contentChanged() } },
     clearSelectionPreview() { if (!disposed) { selectionPreview.clear(); contentChanged() } },
     hoverWireEdit(hit: WireEditPick | null) {
       const wireChanged = wireLayer.hover(hit?.wire ?? null)
@@ -818,7 +851,7 @@ export function createSceneManager({ renderer, canvas, onBeforeRender, onRender,
       }
       return nearest?.editable ? { kind: 'segment', wire, index: nearest.index, point: nearest.point, basePoint: nearest.basePoint } : null
     },
-    wireSupportModule(x: number, y: number): CircuitModule | null {
+    wireSupportModule(x: number, y: number): SceneComponent | null {
       if (!validPointer(x, y)) return null
       scene.updateMatrixWorld(true)
       const hit = contentHit(x, y), owner = hit && pickOwner(hit.object), module = owner && modulePose(owner.userData.id)
@@ -827,8 +860,8 @@ export function createSceneManager({ renderer, canvas, onBeforeRender, onRender,
     wireRoutingPoint(x: number, y: number, frameModuleId: string | null, visual: WireVisual, elevation?: number): Point3 | null {
       if (!validPointer(x, y)) return null
       scene.updateMatrixWorld(true)
-      const hit = contentHit(x, y), owner = hit && pickOwner(hit.object), hitModule = owner && modulePose(owner.userData.id)
-      const module = hitModule && getBreadboardTopology(hitModule.type) ? hitModule : frameModuleId ? modulePose(frameModuleId) : null
+      const hit = contentHit(x, y), owner = hit && pickOwner(hit.object), hitModule = owner && routeContext.modulePose(owner.userData.id)
+      const module = hitModule && getBreadboardTopology(hitModule.type) ? hitModule : frameModuleId ? routeContext.modulePose(frameModuleId) : null
       const board = module && getBreadboardTopology(module.type)
       const sourceHeight = (module?.position?.y ?? 0) + wireClearance(visual)
       ray(x, y)

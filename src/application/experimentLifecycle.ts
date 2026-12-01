@@ -1,4 +1,5 @@
-import type { ExperimentCreateV2 as ExperimentCreate,ExperimentRecord,OperationRecord } from '@cirnet/contracts/dto'
+import type { ExperimentRecord,OperationRecord } from '@cirnet/contracts/dto'
+import type { ExperimentInput } from '../types/experiment'
 import type {PendingObservationScope} from './operations/pendingObservations'
 
 export const isReleasedExperiment=(record:ExperimentRecord|null)=>!record||(['COMPLETE','FAULT'].includes(record.state)&&record.lease_expires_at===null)
@@ -12,7 +13,7 @@ export interface ExperimentLifecycleState {
   error:string|null
 }
 export interface ExperimentLifecyclePorts {
-  create(body:ExperimentCreate,signal:AbortSignal,key:string):Promise<ExperimentRecord>
+  create(body:ExperimentInput,signal:AbortSignal,key:string):Promise<ExperimentRecord>
   run(id:string,signal:AbortSignal,key:string):Promise<ExperimentRecord>
   stop(id:string,signal:AbortSignal,key:string):Promise<ExperimentRecord>
   operation(key:string,query:{kind:Kind;experiment_id?:string},signal:AbortSignal):Promise<OperationRecord>
@@ -77,7 +78,7 @@ export class ExperimentLifecycleController {
     }
     return null
   }
-  private async invoke(identity:Identity,signal:AbortSignal,body?:ExperimentCreate,create=this.ports.create):Promise<ExperimentRecord|null>{
+  private async invoke(identity:Identity,signal:AbortSignal,body?:ExperimentInput,create=this.ports.create):Promise<ExperimentRecord|null>{
     // Persist only identity before dispatch. Storage failure blocks new output
     // intent, while an explicit authenticated Stop remains available.
     try{const pending=this.ports.observations?.begin({kind:identity.kind,key:identity.key,...(identity.id?{experimentId:identity.id}:{})},identity.kind==='stop'?{ifAvailable:true}:undefined);if(pending)await pending}
@@ -106,13 +107,13 @@ export class ExperimentLifecycleController {
       this.emit();return null
     }
   }
-  async run(body:ExperimentCreate,create=this.ports.create):Promise<boolean>{
+  async run(body:ExperimentInput,create=this.ports.create):Promise<boolean>{
     if(this.disposed||this.workflow||this.stopTask||this.unknown.size||!isReleasedExperiment(this.ports.owned()))return false
     const generation=++this.generation;this.controller.abort();this.controller=new AbortController()
     const signal=this.controller.signal;this.workflow=true;this.stopRequested=false;this.stopped.clear()
     this.value={pending:true,requestStatus:'creating',controlledExperimentId:null,unresolved:false,error:null};this.emit()
     try{
-      const created=await this.invoke({kind:'create',key:this.ports.key()},signal,JSON.parse(JSON.stringify(body)) as ExperimentCreate,create)
+      const created=await this.invoke({kind:'create',key:this.ports.key()},signal,JSON.parse(JSON.stringify(body)) as ExperimentInput,create)
       if(!this.current(generation)||!created)return false
       this.ports.receive(created,true)
       if(this.stopRequested){await this.stop();return false}
