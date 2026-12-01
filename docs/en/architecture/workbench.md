@@ -34,7 +34,8 @@ Selection and pointer placement live under `editor/selection/` and `editor/inter
 
 ## Graph and contract boundaries
 
-- Graph 1.0 and 1.1 documents retain their meaning. Additive Graph 1.2 operations carry flexible assemblies and pinned free physical descriptors. A flexible board connection names both exact holes. Interface owns semantic validation and normalization before committing an edit.
+- The owner approved retiring Graph 1.0–1.2 from the development product on 2026-12-01. Native engineering resources own new authoring and the Projection Adapter produces CircuitGraph 1.3 for exchange. Remove a historical product path after its replacement preserves the relevant behavior and has passing verification. The current main workbench still uses earlier graph formats for operations under migration.
+- For native schematic 1.1 resources, the local helper saves inline byte images through Project Manager and Format Core. The byte editor shares MemoryImage validation with the existing Hex Editor. Asset-backed images and other word widths keep their authored data. The current Simulator worker has no memory-image execution service.
 - Generated DTOs and runtime validators from `@cirnet/contracts` define the REST and WebSocket boundaries. The selected Contracts npm package and test resources come from the reviewed artifact lock. The DEV allocator stays in build and test tooling.
 - Ribbon and drawer transforms update DOM layout without an extra draw of an unchanged canvas. Genuine scene or camera changes still draw. The native browser checks exercise the real scene and preserve the pixel oracle.
 
@@ -50,6 +51,8 @@ Standalone instrument previews and local editing exercise browser behavior. Pack
 ## Document and scene ownership
 
 The pure document core owns commands, history, serialization and revision tracking. The Pinia circuit facade coordinates those operations with the mounted Vue shell. Authentication, projects, workspace, station, execution, instruments and UI keep separate lifetimes. The execution and instrument stores coordinate through an application controller. Server routes enable Save, Save As and Export only after the requested document hydrates.
+
+Keep the future engine boundaries inside Interface. The shell coordinates interactions, project selection and Lab API calls. Vector code owns 2D paths and picking, Graphics owns scene objects and meshes, and the Schematic domain owns symbols, pins and connectivity. Renderers consume transient views of engineering data. Persistent edits go to the native transaction owner as each workflow migrates.
 
 Scene resources stay outside Pinia. The renderer coalesces graph, camera and gesture updates into animation frames. Hidden, zero-sized and context-lost scenes pause. Resize and context restoration redraw. Unmount releases observers, controls, frames and GPU resources. The asset provider checks the preview models by revision and falls back to procedural visuals on import failure. [Instrument model guide](../guides/instrument-models.md)
 

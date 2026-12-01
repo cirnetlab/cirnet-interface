@@ -1,13 +1,15 @@
 use cirnet_project_manager::format::{
     DocumentEntry,
     engineering::{
-        Assembly, AuthoredAssembly, EngineeringDocument, EngineeringSchema, Id, Net, Schematic,
-        WireSegment,
+        Assembly, AuthoredAssembly, AuthoredSchematic, EngineeringDocument, EngineeringSchema, Id,
+        MemoryInitialization, Net, Schematic, WireSegment,
     },
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashSet;
+
+const MAX_MEMORY_BYTES: usize = 256;
 
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -26,10 +28,26 @@ pub(crate) enum DesignEdit {
         instance: Id,
         delta_mm: [f64; 3],
     },
+    SetMemoryBytes {
+        instance: Id,
+        slot: Id,
+        bytes: Vec<u8>,
+    },
 }
 
 impl DesignEdit {
     pub(crate) fn apply(self, document: &mut EngineeringDocument) -> Result<(), String> {
+        if let Self::SetMemoryBytes {
+            instance,
+            slot,
+            bytes,
+        } = self
+        {
+            let EngineeringDocument::AuthoredSchematic(schematic) = document else {
+                return Err("Memory images require a native schematic 1.1 resource.".into());
+            };
+            return set_memory_bytes(schematic, instance, slot, bytes);
+        }
         match document {
             EngineeringDocument::Schematic(schematic) => self.schematic(schematic),
             EngineeringDocument::AuthoredSchematic(authored) => {
@@ -97,6 +115,51 @@ impl DesignEdit {
         }
         Ok(())
     }
+}
+
+fn set_memory_bytes(
+    document: &mut AuthoredSchematic,
+    instance: Id,
+    slot: Id,
+    bytes: Vec<u8>,
+) -> Result<(), String> {
+    if !(1..=MAX_MEMORY_BYTES).contains(&bytes.len()) {
+        return Err("Enter between 1 and 256 memory bytes.".into());
+    }
+    if !document
+        .schematic
+        .instances
+        .iter()
+        .any(|part| part.id == instance)
+    {
+        return Err("Memory instance unavailable.".into());
+    }
+    let slots = document.memory.get_or_insert_with(Vec::new);
+    let selected = slots
+        .iter_mut()
+        .find(|row| row.instance == instance && row.slot == slot);
+    let depth = bytes.len() as u32;
+    let words = Some(bytes.into_iter().map(|byte| format!("{byte:x}")).collect());
+    if let Some(selected) = selected {
+        if selected.word_bits != 8
+            || selected.asset.is_some()
+            || selected.depth > MAX_MEMORY_BYTES as u32
+        {
+            return Err("Select an inline 8-bit memory slot of at most 256 bytes.".into());
+        }
+        selected.depth = depth;
+        selected.words = words;
+    } else {
+        slots.push(MemoryInitialization {
+            instance,
+            slot,
+            word_bits: 8,
+            depth,
+            words,
+            asset: None,
+        });
+    }
+    Ok(())
 }
 
 fn translate_nm(position: &mut [i64; 2], delta: [i64; 2]) -> Result<(), String> {
@@ -223,8 +286,11 @@ pub(crate) fn view(
     document: &EngineeringDocument,
 ) -> cirnet_project_manager::format::Result<Value> {
     Ok(match document {
-        EngineeringDocument::Schematic(schematic) => schematic_view(schematic),
-        EngineeringDocument::AuthoredSchematic(authored) => schematic_view(&authored.schematic),
+        EngineeringDocument::Schematic(schematic) => schematic_view(schematic, None),
+        EngineeringDocument::AuthoredSchematic(authored) => schematic_view(
+            &authored.schematic,
+            Some(authored.memory.as_deref().unwrap_or_default()),
+        ),
         EngineeringDocument::Assembly(assembly) => assembly_view(assembly, None)?,
         EngineeringDocument::AuthoredAssembly(authored) => {
             assembly_view(&authored.assembly, Some(authored))?
@@ -233,7 +299,7 @@ pub(crate) fn view(
     })
 }
 
-fn schematic_view(schematic: &Schematic) -> Value {
+fn schematic_view(schematic: &Schematic, memory: Option<&[MemoryInitialization]>) -> Value {
     let coordinates = |position: [i64; 2]| position.map(|value| value.to_string());
     json!({
         "kind": "schematic",
@@ -249,6 +315,18 @@ fn schematic_view(schematic: &Schematic) -> Value {
             "id": wire.id, "sheet": wire.sheet, "start": wire.start, "end": wire.end,
             "bends": wire.bends_nm.iter().flatten().copied().map(coordinates).collect::<Vec<_>>(),
         })).collect::<Vec<_>>(),
+        "memory_instances": memory.map(|_| schematic.instances.iter().map(|part| json!({
+            "id": part.id, "reference": part.reference,
+        })).collect::<Vec<_>>()),
+        "memory_slots": memory.map(|slots| slots.iter().map(|row| {
+            let editable = row.word_bits == 8 && row.asset.is_none() && row.depth <= MAX_MEMORY_BYTES as u32;
+            let bytes = if editable {
+                row.words.as_ref().and_then(|words| words.iter().map(|word| u8::from_str_radix(word, 16).ok()).collect::<Option<Vec<_>>>())
+            } else {
+                None
+            };
+            json!({"instance": row.instance, "slot": row.slot, "editable": editable, "bytes": bytes})
+        }).collect::<Vec<_>>()),
     })
 }
 
@@ -272,4 +350,62 @@ fn assembly_view(
             })
         }).collect::<Vec<_>>(),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cirnet_project_manager::format::Limits;
+
+    #[test]
+    fn byte_image_edit_preserves_other_slots_and_rejects_asset_replacement() {
+        let resource = include_str!("../../../e2e/lab/fixtures/native-and/schematic.cirsch");
+        let entry: DocumentEntry = serde_json::from_value(json!({
+            "id": "schematic", "kind": "schematic", "schema_version": "cirnet-schematic-1.1",
+            "path": "schematic.cirsch", "links": [{"relationship": "library", "target": "lab-library"}],
+        })).unwrap();
+        let mut input: Value = serde_json::from_str(resource).unwrap();
+        input["payload"]["memory"] = json!([
+            {"instance": "G", "slot": "flash", "word_bits": 8, "depth": 1,
+             "asset": {"resource": "flash-image", "sha256": "0000000000000000000000000000000000000000000000000000000000000000"}},
+            {"instance": "G", "slot": "wide", "word_bits": 16, "depth": 1, "words": ["feed"]},
+        ]);
+        let (mut doc, extensions) = EngineeringDocument::decode(
+            &entry,
+            &serde_json::to_vec(&input).unwrap(),
+            &Limits::default(),
+        )
+        .unwrap();
+        let edit = |slot: &str, bytes: Value| {
+            serde_json::from_value::<DesignEdit>(json!({
+                "kind": "set_memory_bytes", "instance": "G", "slot": slot, "bytes": bytes,
+            }))
+            .unwrap()
+        };
+        assert!(edit("flash", json!([4])).apply(&mut doc).is_err());
+        assert!(edit("wide", json!([4])).apply(&mut doc).is_err());
+        assert!(edit("ram", json!([])).apply(&mut doc).is_err());
+        assert!(edit("ram", json!(vec![0; 257])).apply(&mut doc).is_err());
+        edit("ram", json!([0, 15, 255])).apply(&mut doc).unwrap();
+        edit("ram", json!([0, 8])).apply(&mut doc).unwrap();
+        let bytes = doc.encode(&entry, extensions, &Limits::default()).unwrap();
+        let output: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            output["payload"]["memory"],
+            json!([
+                input["payload"]["memory"][0], input["payload"]["memory"][1],
+                {"instance": "G", "slot": "ram", "word_bits": 8, "depth": 2, "words": ["0", "8"]},
+            ])
+        );
+        assert_eq!(
+            output["payload"]["schematic"],
+            input["payload"]["schematic"]
+        );
+        assert_eq!(
+            view(&doc).unwrap()["memory_slots"][2],
+            json!({
+                "instance": "G", "slot": "ram", "editable": true, "bytes": [0, 8],
+            })
+        );
+    }
 }

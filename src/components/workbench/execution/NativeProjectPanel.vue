@@ -5,6 +5,7 @@ import { nativeProjectRequest } from '../../../services/api/nativeProject'
 import { ApiError } from '../../../services/api/client'
 import NativeSchematicEditor from './NativeSchematicEditor.vue'
 import NativeAssemblyEditor from './NativeAssemblyEditor.vue'
+import NativeMemoryEditor from './NativeMemoryEditor.vue'
 import type { DesignEdit, NativeAssembly, NativeSchematic } from './nativeDesign'
 
 interface Summary {
@@ -119,7 +120,7 @@ function editDesign(edit: DesignEdit) {
     undo.value = [...undo.value.slice(-7), selected.contents]
     redo.value = []
     emit('designChanged')
-    status.value = 'Native graphical edit saved.'
+    status.value = edit.kind === 'set_memory_bytes' ? 'Native memory image saved.' : 'Native graphical edit saved.'
   })
 }
 function applyHistory(direction: 'undo' | 'redo') {
@@ -220,6 +221,8 @@ function packageAction(action: 'export_package' | 'verify_package' | 'restore_pa
             :design="current.design" :disabled="dirty || busy" @edit="editDesign" />
           <NativeAssemblyEditor v-else-if="current.design?.kind === 'assembly'" :key="documentId"
             :design="current.design" :disabled="dirty || busy" @edit="editDesign" />
+          <NativeMemoryEditor v-if="current.design?.kind === 'schematic' && current.design.memory_instances"
+            :key="'memory:' + documentId" :design="current.design" :disabled="dirty || busy" @edit="editDesign" />
           <template v-if="current.design">
             <button type="button" :disabled="dirty || !undo.length" @click="applyHistory('undo')">Undo native edit</button>
             <button type="button" :disabled="dirty || !redo.length" @click="applyHistory('redo')">Redo native edit</button>

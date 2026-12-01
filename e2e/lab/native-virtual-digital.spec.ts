@@ -51,6 +51,7 @@ test('runs a native AND projection and displays persisted digital evidence', asy
       schema_version: 'cirnet-assembly-1.1', extensions: {},
       payload: { assembly: { name: 'Assembly fixture', instances: [free, frame, child] } },
     }
+    const memorySchematic = { ...JSON.parse(schematic), id: 'memory-schematic' }
     await dialog.getByLabel('Document entries and contents (JSON)').fill(JSON.stringify([
       {
         entry: { id: 'lab-library', kind: 'library', schema_version: 'cirnet-library-1.1', path: 'lab-library.cirlib', links: [] },
@@ -65,12 +66,31 @@ test('runs a native AND projection and displays persisted digital evidence', asy
         entry: { id: 'assembly', kind: 'assembly', schema_version: 'cirnet-assembly-1.1', path: 'assembly.cir3d', links: [] },
         contents: JSON.stringify(assembly),
       },
+      {
+        entry: { id: 'memory-schematic', kind: 'schematic', schema_version: 'cirnet-schematic-1.1', path: 'memory.cirsch',
+          links: [{ relationship: 'library', target: 'lab-library' }] },
+        contents: JSON.stringify(memorySchematic),
+      },
     ]))
     await dialog.getByRole('button', { name: 'Register documents' }).click()
     await expect(dialog.getByRole('status')).toHaveText('Native documents registered.')
     const localResponse = (action: string) => page.waitForResponse(response =>
       new URL(response.url()).port === '18173' && response.request().method() === 'POST' &&
       response.request().postDataJSON().action === action)
+    await dialog.getByLabel('Native document', { exact: true }).selectOption('memory-schematic')
+    await dialog.getByText('Memory initialization', { exact: true }).click()
+    await dialog.getByRole('combobox', { name: 'Memory instance' }).selectOption('G')
+    const hex = dialog.getByLabel('Hex bytes (1–256)')
+    await hex.fill('00 FG')
+    await dialog.getByRole('button', { name: 'Apply hex bytes' }).click()
+    await expect(dialog.getByRole('alert')).toContainText('two-digit hex bytes')
+    await hex.fill('00 0F FF')
+    await dialog.getByRole('button', { name: 'Apply hex bytes' }).click()
+    await expect(dialog.getByRole('status')).toHaveText('Native memory image saved.')
+    const memoryProjection = localResponse('project')
+    await dialog.getByRole('button', { name: 'Generate CircuitGraph 1.3' }).click()
+    const memoryGraph = JSON.parse((await (await memoryProjection).json()).graph)
+    expect(memoryGraph.memory).toEqual([{ instance: 'G', slot: 'memory', word_bits: 8, depth: 3, words: ['0', 'f', 'ff'] }])
     const openedDocument = localResponse('read')
     await dialog.getByLabel('Native document', { exact: true }).selectOption('schematic')
     const editor = dialog.getByLabel('Native document contents', { exact: true })
@@ -133,6 +153,10 @@ test('runs a native AND projection and displays persisted digital evidence', asy
     await dialog.getByRole('button', { name: 'Close native project' }).click()
     await dialog.getByLabel('Project helper token').fill(nativeToken)
     await dialog.getByRole('button', { name: 'Open native project' }).click()
+    await dialog.getByLabel('Native document', { exact: true }).selectOption('memory-schematic')
+    await dialog.getByText('Memory initialization', { exact: true }).click()
+    await dialog.getByRole('combobox', { name: 'Memory instance' }).selectOption('G')
+    await expect(hex).toHaveValue('00 0F FF')
     await dialog.getByLabel('Native document', { exact: true }).selectOption('assembly')
     await expect(editor).toHaveValue(assemblyBytes)
     await dialog.getByLabel('Native document', { exact: true }).selectOption('schematic')

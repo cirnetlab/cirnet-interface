@@ -34,7 +34,8 @@ Chọn đối tượng và tương tác đặt linh kiện nằm trong `editor/s
 
 ## Ranh giới đồ thị và hợp đồng
 
-- Tài liệu Graph 1.0 và 1.1 giữ nguyên ý nghĩa. Các thao tác bổ sung của Graph 1.2 mang cụm lắp ráp linh hoạt và descriptor vật lý tự do đã ghim. Kết nối bảng mạch linh hoạt chỉ rõ cả hai lỗ. Interface chịu trách nhiệm kiểm tra ngữ nghĩa và chuẩn hóa trước khi ghi nhận chỉnh sửa.
+- Ngày 2026-12-01, chủ dự án phê duyệt ngừng dùng Graph 1.0–1.2 trong sản phẩm đang phát triển. Tài nguyên kỹ thuật native quản lý dữ liệu chỉnh sửa mới và Projection Adapter tạo CircuitGraph 1.3 để trao đổi. Mỗi luồng cũ chỉ được gỡ sau khi luồng thay thế bảo toàn chức năng liên quan và qua kiểm thử. Bàn làm việc chính hiện vẫn dùng các phiên bản đồ thị trước cho những thao tác đang chuyển đổi.
+- Với tài nguyên sơ đồ native 1.1, helper cục bộ lưu ảnh byte nội tuyến qua Project Manager và Format Core. Trình sửa byte dùng chung bộ kiểm tra MemoryImage với Hex Editor hiện có. Ảnh ghim bằng asset và dữ liệu có độ rộng từ khác giữ nguyên dữ liệu đã ghi. Worker Simulator hiện chưa có dịch vụ thực thi ảnh bộ nhớ.
 - DTO sinh tự động và bộ kiểm tra lúc chạy từ `@cirnet/contracts` định nghĩa ranh giới REST và WebSocket. Gói npm Contracts và tài nguyên kiểm thử lấy từ khóa gói đã xem xét. DEV allocator chỉ dùng trong công cụ build và kiểm thử.
 - Biến đổi ribbon và drawer cập nhật bố cục DOM mà không vẽ thêm canvas khi cảnh không đổi. Thay đổi thực sự của cảnh hoặc camera vẫn được vẽ. Kiểm tra trình duyệt độc lập dùng cảnh thật và giữ nguyên chuẩn đối chiếu pixel.
 
@@ -50,6 +51,8 @@ Trang xem trước thiết bị đo độc lập và thao tác chỉnh sửa c�
 ## Quyền quản lý tài liệu và cảnh
 
 Lõi tài liệu thuần quản lý lệnh, lịch sử, tuần tự hóa và theo dõi phiên bản. Lớp Pinia của mạch phối hợp các thao tác này với giao diện Vue đang mở. Xác thực, dự án, bàn làm việc, trạm, thực thi, thiết bị và UI có vòng đời riêng. Store thực thi và thiết bị phối hợp qua bộ điều khiển ứng dụng. Tuyến dự án máy chủ bật Save, Save As và Export sau khi tài liệu yêu cầu tải xong.
+
+Các ranh giới engine trong tương lai nằm bên trong Interface. Giao diện chính điều phối thao tác, chọn dự án và gọi Lab API. Vector quản lý đường 2D và chọn đối tượng, Graphics quản lý đối tượng cảnh và lưới, còn Schematic quản lý ký hiệu, chân và kết nối. Bộ dựng hình dùng các biểu diễn tạm của dữ liệu kỹ thuật. Mỗi luồng đã chuyển đổi gửi chỉnh sửa lưu bền qua giao dịch native.
 
 Tài nguyên cảnh nằm ngoài Pinia. Bộ dựng hình gộp thay đổi đồ thị, camera và thao tác vào khung hình. Cảnh ẩn, kích thước bằng không hoặc mất ngữ cảnh sẽ tạm dừng. Đổi kích thước và khôi phục ngữ cảnh sẽ vẽ lại. Khi tháo cảnh, ứng dụng giải phóng bộ quan sát, điều khiển, khung hình và tài nguyên GPU. Bộ cung cấp tài nguyên kiểm tra phiên bản của mô hình xem trước và dùng mô hình tạo bằng mã khi nhập thất bại. [Hướng dẫn mô hình thiết bị](../guides/instrument-models.md)
 

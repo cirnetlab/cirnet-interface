@@ -3,6 +3,7 @@ import { computed, onUnmounted, ref, watch } from 'vue'
 import { useCircuitStore } from '../../stores/documents/circuit'
 import { useWorkspaceStore } from '../../stores/workbench/workspace'
 import { createMemoryImage, parseMemoryImage } from '../../services/files/memoryImage'
+import { formatHexBytes, parseHexBytes } from '../../domain/document/memoryImage'
 import type { MemoryImage } from '../../types/memory'
 const circuit = useCircuitStore(), workspace = useWorkspaceStore()
 const selected = computed(() => circuit.graph?.modules.find((module) => module.id === workspace.selectedModuleId && module.type === 'MEMORY'))
@@ -11,13 +12,11 @@ const hex = ref(''), error = ref(''), file = ref<HTMLInputElement>()
 let readVersion = 0, disposed = false
 onUnmounted(() => { disposed = true; readVersion++ })
 const rows = computed(() => image.value ? Array.from({ length: Math.ceil(image.value.depth / 8) }, (_, i) => ({ address: (i * 8).toString(16).toUpperCase().padStart(4, '0'), bytes: image.value!.data.slice(i * 8, i * 8 + 8).map((byte) => byte.toString(16).toUpperCase().padStart(2, '0')).join(' '), ascii: image.value!.data.slice(i * 8, i * 8 + 8).map((byte) => byte >= 32 && byte <= 126 ? String.fromCharCode(byte) : '.').join('') })) : [])
-watch(image, (value) => { hex.value = value?.data.map((byte) => byte.toString(16).toUpperCase().padStart(2, '0')).join(' ') ?? ''; error.value = '' }, { immediate: true, deep: true })
+watch(image, (value) => { hex.value = value ? formatHexBytes(value.data) : ''; error.value = '' }, { immediate: true, deep: true })
 function apply() {
   try {
     if (!selected.value) return
-    const tokens = hex.value.trim().split(/\s+/)
-    if (!tokens.every((token) => /^[0-9a-f]{2}$/i.test(token))) throw new Error('Enter two-digit hex bytes separated by spaces (00–FF).')
-    circuit.setMemoryImage(selected.value.id, { version: '1.0', word_bits: 8, depth: tokens.length, data: tokens.map((token) => parseInt(token, 16)) })
+    circuit.setMemoryImage(selected.value.id, parseHexBytes(hex.value))
     readVersion++
     if (file.value) file.value.value = ''
     error.value = ''
