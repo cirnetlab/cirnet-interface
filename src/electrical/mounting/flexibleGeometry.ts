@@ -49,33 +49,46 @@ export function resolveFlexibleGeometry(module:CircuitModule,part:PartDefinition
  if(mount.boardId!==board.id||board.mount||!getBreadboardTopology(board.type))throw Error('Unknown mounting breadboard.')
  if(mount.partId!==part.id||mount.partRevision!==part.revision||mount.packageId!==pkg.id||mount.packageRevision!==pkg.revision)throw Error('Part/package revision mismatch.')
  if(module.position!==undefined||module.rotation!==undefined)throw Error('Mounted pose must only come from its mount binding.')
- const pins=pkg.pins.map(p=>p.id)
- if(pins.length!==2||mount.contacts.length!==2||mount.leads.length!==2||new Set(mount.contacts.map(p=>p.pinId)).size!==2||new Set(mount.leads.map(p=>p.pinId)).size!==2||!pins.every(id=>mount.contacts.some(p=>p.pinId===id)&&mount.leads.some(p=>p.pinId===id)&&profile.pins.some(p=>p.pinId===id)))throw Error('Flexible placement must bind each stable pin exactly once.')
- const position=mount.bodyPose.position,rotation=mount.bodyPose.rotation
+ return resolveFlexibleFootprint(part,profile,board.type,mount.contacts,mount.leads,mount.bodyPose,mount.version===2,mount.version===2?mount.routing.template:null)
+}
+
+interface ContactBinding { pinId: string; contactId: string }
+interface LeadControls { pinId: string; controlPoints: Point3[] }
+interface BodyPose { position: Point3; rotation: Point3 }
+type RoutingTemplate = 'radial-upright' | 'axial-horizontal' | 'axial-standing'
+
+export function resolveFlexibleFootprint(
+ part:PartDefinition,profile:MechanicalAuthoringProfileV1,boardType:string,
+ bindings:readonly ContactBinding[],routes:readonly LeadControls[],pose:BodyPose,
+ strictClearance:boolean,template:RoutingTemplate|null,
+):FlexibleGeometry {
+ const pkg=part.package,pins=pkg.pins.map(p=>p.id)
+ if(pins.length!==2||bindings.length!==2||routes.length!==2||new Set(bindings.map(p=>p.pinId)).size!==2||new Set(routes.map(p=>p.pinId)).size!==2||!pins.every(id=>bindings.some(p=>p.pinId===id)&&routes.some(p=>p.pinId===id)&&profile.pins.some(p=>p.pinId===id)))throw Error('Flexible placement must bind each stable pin exactly once.')
+ const {position,rotation}=pose
  if(![...Object.values(position),...Object.values(rotation)].every(n=>typeof n==='number'&&Number.isFinite(n)))throw Error('Flexible body pose must be finite.')
  const matrix=rotationMatrix(rotation),half={x:pkg.bodyMm.x*MM_TO_WORLD/2,y:pkg.bodyMm.y*MM_TO_WORLD/2,z:pkg.bodyMm.z*MM_TO_WORLD/2}
- const contacts=mount.contacts.map(binding=>({binding,contact:getBreadboardContact(board.type,binding.contactId)}))
+ const contacts=bindings.map(binding=>({binding,contact:getBreadboardContact(boardType,binding.contactId)}))
  if(contacts.some(p=>!p.contact))throw Error('Unknown mounting breadboard contact.')
  if(new Set(contacts.map(p=>p.binding.contactId)).size!==2)throw Error('Flexible pins require distinct physical holes.')
  const plane=Math.max(...contacts.map(p=>p.contact!.localPosition[1])),low=position.y-axes.reduce((sum,axis)=>sum+Math.abs(matrix[1][axis])*half[axis],0)
  if(low<plane+profile.bodyClearanceMm*MM_TO_WORLD-EPS)throw Error('Flexible body intersects the breadboard clearance.')
  if(position.y-plane>profile.maxBodyLiftMm*MM_TO_WORLD+EPS)throw Error('Flexible body lift exceeds mechanical bounds.')
  const contactSpan=pointDistance(tuple(contacts[0]!.contact!.localPosition),tuple(contacts[1]!.contact!.localPosition))
- const preferredRadius=mount.version===1?profile.minBendRadiusMm*MM_TO_WORLD:mount.routing.template==='axial-standing'?Math.max(profile.minBendRadiusMm*MM_TO_WORLD,contactSpan/2):(profile.preferredBendRadiusMm??profile.minBendRadiusMm)*MM_TO_WORLD
+ const preferredRadius=!strictClearance?profile.minBendRadiusMm*MM_TO_WORLD:template==='axial-standing'?Math.max(profile.minBendRadiusMm*MM_TO_WORLD,contactSpan/2):(profile.preferredBendRadiusMm??profile.minBendRadiusMm)*MM_TO_WORLD
  const leads=profile.pins.map(pin=>{
-  const controls=mount.leads.find(p=>p.pinId===pin.pinId)!.controlPoints
+  const controls=routes.find(p=>p.pinId===pin.pinId)!.controlPoints
   if(controls.length>profile.maxControlsPerLead)throw Error('Too many flexible lead controls.')
   const exit=addPoint(position,transformPoint(matrix,scalePoint(pin.bodyExitMm,MM_TO_WORLD))),outward=profile.strategy==='axial'?{x:Math.sign(pin.bodyExitMm.x)||1,y:0,z:0}:{x:0,y:-1,z:0}
   const shoulder=addPoint(exit,transformPoint(matrix,scalePoint(outward,profile.exitStraightMm*MM_TO_WORLD)))
   const contact=tuple(contacts.find(p=>p.binding.pinId===pin.pinId)!.contact!.localPosition),stub=addPoint(contact,{x:0,y:profile.contactStubMm*MM_TO_WORLD,z:0})
   const raw=[exit,shoulder,...controls,stub,contact]
   if(raw.some(p=>!Object.values(p).every(n=>typeof n==='number'&&Number.isFinite(n))||p.y<plane-EPS))throw Error('Flexible lead intersects the breadboard or is nonfinite.')
-  let path=buildLeadPath(raw,profile.minBendRadiusMm*MM_TO_WORLD,preferredRadius,mount.version===1?{start:0,end:0}:{start:profile.exitStraightMm*MM_TO_WORLD,end:profile.contactStubMm*MM_TO_WORLD})
+  let path=buildLeadPath(raw,profile.minBendRadiusMm*MM_TO_WORLD,preferredRadius,!strictClearance?{start:0,end:0}:{start:profile.exitStraightMm*MM_TO_WORLD,end:profile.contactStubMm*MM_TO_WORLD})
   const {points,samples,sampleError}=path,length=path.length/MM_TO_WORLD
   if(length<profile.minLeadLengthMm||length>profile.maxLeadLengthMm)throw Error('Flexible lead length exceeds mechanical bounds.')
   if(samples.slice(1).some((p,i)=>entersBody(samples[i],p,position,matrix,half)))throw Error('Flexible lead intersects its rigid body.')
   const diameter=2*packageLeadCollisionRadiusMm(pkg)*MM_TO_WORLD
-  if(mount.version===2){
+  if(strictClearance){
    const radius=diameter/2+sampleError,expanded={x:half.x+radius,y:half.y+radius,z:half.z+radius}
    // The first straight exits the body at its declared port. Every following
    // line/arc must clear the complete tube envelope, including sampling error.
@@ -87,11 +100,11 @@ export function resolveFlexibleGeometry(module:CircuitModule,part:PartDefinition
   if(leadPathIntersectsItself(path,diameter))throw Error('Flexible lead intersects itself.')
   if(pkg.boardInsertion){
    const binding=contacts.find(p=>p.binding.pinId===pin.pinId)!.binding
-   const continuation=insertionContinuation(board.type,binding.contactId,packageLeadCollisionRadiusMm(pkg)*MM_TO_WORLD)
+   const continuation=insertionContinuation(boardType,binding.contactId,packageLeadCollisionRadiusMm(pkg)*MM_TO_WORLD)
    if(pkg.boardInsertion.mechanicalProfileId!=='BREADBOARD_MECHANICS_V1')throw Error('Unsupported board insertion profile.')
    if((path.length+continuation.length)/MM_TO_WORLD>Math.min(profile.maxLeadLengthMm,pkg.boardInsertion.maxExternalLeadMm)+1e-6)throw Error('The declared metal lead is too short for this board insertion.')
-   path=buildLeadPath([...points,continuation.end],profile.minBendRadiusMm*MM_TO_WORLD,preferredRadius,mount.version===1?{start:0,end:0}:{start:profile.exitStraightMm*MM_TO_WORLD,end:profile.contactStubMm*MM_TO_WORLD+continuation.length})
-   for(let i=1;i<path.samples.length;i++)validateBoardConductorSegment(board.type,binding.contactId,path.samples[i-1]!,path.samples[i]!,diameter/2)
+   path=buildLeadPath([...points,continuation.end],profile.minBendRadiusMm*MM_TO_WORLD,preferredRadius,!strictClearance?{start:0,end:0}:{start:profile.exitStraightMm*MM_TO_WORLD,end:profile.contactStubMm*MM_TO_WORLD+continuation.length})
+   for(let i=1;i<path.samples.length;i++)validateBoardConductorSegment(boardType,binding.contactId,path.samples[i-1]!,path.samples[i]!,diameter/2)
   }
   return {pinId:pin.pinId,points:path.points,path,contact}
  })
@@ -168,7 +181,7 @@ function segmentsBounds(segments:RigidLeadSegment[]){
  for(const segment of segments)for(const axis of axes){min[axis]=Math.min(min[axis],segment.start[axis]-segment.radius,segment.end[axis]-segment.radius);max[axis]=Math.max(max[axis],segment.start[axis]+segment.radius,segment.end[axis]+segment.radius)}
  return{min,max}
 }
-function leadSegmentsIntersect(first:RigidLeadSegment[],second:RigidLeadSegment[]):boolean{
+export function leadSegmentsIntersect(first:RigidLeadSegment[],second:RigidLeadSegment[]):boolean{
  if(!first.length||!second.length)return false
  const a=segmentsBounds(first),b=segmentsBounds(second)
  if(axes.some(axis=>a.max[axis]<=b.min[axis]+EPS||b.max[axis]<=a.min[axis]+EPS))return false
@@ -178,7 +191,7 @@ function leadSegmentsIntersect(first:RigidLeadSegment[],second:RigidLeadSegment[
   return segmentDistance(p.start,p.end,q.start,q.end)<radius
  }))
 }
-function leadSegmentsHitBody(segments:RigidLeadSegment[],other:BodyEnvelope):boolean{
+export function leadSegmentsHitBody(segments:RigidLeadSegment[],other:BodyEnvelope):boolean{
  const matrix:Matrix3=[{x:other.axes[0].x,y:other.axes[1].x,z:other.axes[2].x},{x:other.axes[0].y,y:other.axes[1].y,z:other.axes[2].y},{x:other.axes[0].z,y:other.axes[1].z,z:other.axes[2].z}]
  return segments.some(segment=>entersBody(segment.start,segment.end,other.center,matrix,{x:other.half.x+segment.radius,y:other.half.y+segment.radius,z:other.half.z+segment.radius}))
 }
@@ -211,23 +224,15 @@ const sceneIndices=new WeakMap<CircuitModule[],{occupied:Map<string,Map<string,s
 function sceneIndex(modules:CircuitModule[]){let index=sceneIndices.get(modules);if(!index){const occupied=new Map<string,Map<string,string>>(),bodies:{id:string;body:BodyEnvelope}[]=[],leads:{id:string;segments:RigidLeadSegment[]}[]=[];for(const module of modules){if(module.mount){let board=occupied.get(module.mount.boardId);if(!board){board=new Map();occupied.set(module.mount.boardId,board)}for(const binding of module.mount.contacts)board.set(binding.contactId,module.id)}const body=moduleBodyEnvelope(module,modules);if(body)bodies.push({id:module.id,body});const segments=moduleLeadSegments(module,modules);if(segments.length)leads.push({id:module.id,segments})}index={occupied,bodies,leads};sceneIndices.set(modules,index)}return index}
 export function contactOccupied(modules:CircuitModule[],boardId:string,contactId:string,activeId?:string):boolean {const owner=sceneIndex(modules).occupied.get(boardId)?.get(contactId);return owner!==undefined&&owner!==activeId}
 
-export interface FlexibleIntent {previous?:FlexibleMount;descriptor?:PinnedPartDescriptor;activeId?:string}
-/** New authoring always recomputes automatic geometry; legacy overrides remain
- * authoritative only when resolving stored V1 mounts, never as a pose candidate. */
-export function solveFlexibleMount(type:string,boardId:string,first:string,second:string,modules:CircuitModule[],intent:FlexibleIntent={}):FlexibleSolution {
- const fail=(reason:string):FlexibleSolution=>({valid:false,reason,mount:null,geometry:null}),part=getPartForType(type,intent.descriptor),profile=getMechanicalProfile(type,intent.descriptor),board=modules.find(m=>m.id===boardId)
- if(!part||!profile||part.package.pins.length!==2)return fail('This part has no flexible two-lead strategy.')
- if(!board||board.mount)return fail('Choose two holes on one breadboard.')
- const firstContact=getBreadboardContact(board.type,first),secondContact=getBreadboardContact(board.type,second)
- if(!firstContact||!secondContact)return fail('Choose an existing breadboard hole.')
- if(first===second)return fail('Choose two distinct physical holes.')
- if(contactOccupied(modules,boardId,first,intent.activeId)||contactOccupied(modules,boardId,second,intent.activeId))return fail('A physical hole is already occupied.')
+export function planFlexibleFootprint(part: PartDefinition, profile: MechanicalAuthoringProfileV1, boardType: string, first: string, second: string) {
+ const topology=getBreadboardTopology(boardType),firstContact=getBreadboardContact(boardType,first),secondContact=getBreadboardContact(boardType,second)
+ if(!topology||!firstContact||!secondContact||first===second)throw Error('Choose two distinct holes on an exact breadboard revision.')
  const a=tuple(firstContact.localPosition),b=tuple(secondContact.localPosition),delta=subtractPoint(b,a),span=Math.hypot(delta.x,delta.z),yaw=Math.atan2(-delta.z,delta.x)*180/Math.PI,center=scalePoint(addPoint(a,b),.5),pkg=part.package
  const mm=MM_TO_WORLD,r=profile.minBendRadiusMm,plane=Math.max(a.y,b.y),exitStraight=profile.exitStraightMm,stub=profile.contactStubMm
  // Inclusive hole count: 2/3 holes = 1/2 pitches; 4/5 holes = 3/4 pitches.
  // Contact distance remains continuous for diagonal spans; no rounding to holes.
- const horizontal=profile.strategy==='axial'&&span>=3*getBreadboardTopology(board.type)!.pitch-EPS&&span/mm-pkg.bodyMm.x>=2*(exitStraight+r)-EPS
- const template=profile.strategy==='radial'?'radial-upright':horizontal?'axial-horizontal':'axial-standing'
+ const horizontal=profile.strategy==='axial'&&span>=3*topology.pitch-EPS&&span/mm-pkg.bodyMm.x>=2*(exitStraight+r)-EPS
+ const template:RoutingTemplate=profile.strategy==='radial'?'radial-upright':horizontal?'axial-horizontal':'axial-standing'
  const rotation={x:0,y:yaw,z:template==='axial-standing'?90:0},matrix=rotationMatrix(rotation)
  let position:Point3
  if(template==='axial-standing'){
@@ -245,7 +250,7 @@ export function solveFlexibleMount(type:string,boardId:string,first:string,secon
   const lowestExit=Math.min(...profile.pins.map(pin=>pin.bodyExitMm.y))
   position={x:center.x,y:plane+(Math.max(pkg.bodyMm.y/2+profile.bodyClearanceMm,height-lowestExit))*mm,z:center.z}
  }
- const contacts=pkg.pins.map((pin,i)=>({kind:'pin-contact' as const,version:1 as const,pinId:pin.id,contactId:i===0?first:second}))
+ const contacts=pkg.pins.map((pin,i)=>({pinId:pin.id,contactId:i===0?first:second}))
  const leads=profile.pins.map(pin=>{
   const anchor=contacts.find(p=>p.pinId===pin.pinId)!.contactId===first?a:b
   const exit=addPoint(position,transformPoint(matrix,scalePoint(pin.bodyExitMm,mm)))
@@ -260,7 +265,22 @@ export function solveFlexibleMount(type:string,boardId:string,first:string,secon
   }
   return {pinId:pin.pinId,controlPoints:controls}
  })
- const mount:FlexibleMountV2={kind:'breadboard-flexible',version:2,boardId,partId:part.id,partRevision:part.revision,packageId:pkg.id,packageRevision:pkg.revision,mechanicalProfileId:profile.id,mechanicalProfileRevision:profile.revision,geometryRevision:2,routing:{version:1,mode:'automatic',template},bodyPose:{position,rotation},contacts,leads}
+ return {template,position,rotation,contacts,leads}
+}
+
+export interface FlexibleIntent {previous?:FlexibleMount;descriptor?:PinnedPartDescriptor;activeId?:string}
+/** New authoring always recomputes automatic geometry; legacy overrides remain
+ * authoritative only when resolving stored V1 mounts, never as a pose candidate. */
+export function solveFlexibleMount(type:string,boardId:string,first:string,second:string,modules:CircuitModule[],intent:FlexibleIntent={}):FlexibleSolution {
+ const fail=(reason:string):FlexibleSolution=>({valid:false,reason,mount:null,geometry:null}),part=getPartForType(type,intent.descriptor),profile=getMechanicalProfile(type,intent.descriptor),board=modules.find(m=>m.id===boardId)
+ if(!part||!profile||part.package.pins.length!==2)return fail('This part has no flexible two-lead strategy.')
+ if(!board||board.mount)return fail('Choose two holes on one breadboard.')
+ const firstContact=getBreadboardContact(board.type,first),secondContact=getBreadboardContact(board.type,second)
+ if(!firstContact||!secondContact)return fail('Choose an existing breadboard hole.')
+ if(first===second)return fail('Choose two distinct physical holes.')
+ if(contactOccupied(modules,boardId,first,intent.activeId)||contactOccupied(modules,boardId,second,intent.activeId))return fail('A physical hole is already occupied.')
+ const {template,position,rotation,contacts,leads}=planFlexibleFootprint(part,profile,board.type,first,second)
+ const mount:FlexibleMountV2={kind:'breadboard-flexible',version:2,boardId,partId:part.id,partRevision:part.revision,packageId:part.package.id,packageRevision:part.package.revision,mechanicalProfileId:profile.id,mechanicalProfileRevision:profile.revision,geometryRevision:2,routing:{version:1,mode:'automatic',template},bodyPose:{position,rotation},contacts:contacts.map(binding=>({kind:'pin-contact',version:1,...binding})),leads}
  try{
   const module={id:intent.activeId??'PLACE',type,mount},geometry=resolveFlexibleGeometry(module,part,board),body=flexibleBodyEnvelope(module,part,board),index=sceneIndex(modules)
   const candidateSegments=moduleLeadSegments(module,modules)

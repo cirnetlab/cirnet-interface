@@ -26,6 +26,9 @@ for (const raw of data.profiles) {
 
 // Declared editor topology, independent of physical station routing capabilities.
 export const getBreadboardTopology = (type: string): BreadboardTopology | null => profiles.get(type) ?? null
+export function breadboardTypeForRevision(id: string, revision: string): string | undefined {
+  return [...profiles.values()].find(profile => profile.id === id && 'r' + profile.version === revision)?.moduleTypes[0]
+}
 export const getBreadboardContact = (type: string, contactId: string): BreadboardContact | null => contacts.get(type)?.get(contactId) ?? null
 export function contactFromInstance(type: string, instanceId: number): BreadboardContact | null {
   return Number.isInteger(instanceId) && instanceId >= 0 ? getBreadboardTopology(type)?.contacts[instanceId] ?? null : null

@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { MAX_CIRCUIT_FILE_BYTES } from '../../../domain/document/circuitFile'
 import { parseDocumentJson } from '../../../domain/document/json'
 import { errorMessage } from '../../../services/api/client'
-import { virtualAssemblyPreviewAvailable, virtualDigitalApi } from '../../../services/api/virtualDigital'
+import { virtualAssemblyPreviewAvailable, virtualCircuitUpdateAvailable, virtualDigitalApi } from '../../../services/api/virtualDigital'
 import { useAuthStore } from '../../../stores/auth'
 import { useProjectStore } from '../../../stores/documents/projects'
 import { useExperimentStore } from '../../../stores/lab/experiment'
@@ -19,13 +19,18 @@ const nativeProjectOpen = ref(false), projection = ref<string>()
 const nativeProject = ref<InstanceType<typeof NativeProjectPanel>>()
 const projectId = ref(''), documentId = ref(''), stationId = ref('')
 const name = ref(''), signals = ref(''), duration = ref(100), vectors = ref('')
+const maxEvents = ref<number | ''>('')
+const maxCaptureEvents = 1_000_000
 const file = ref<File>(), error = ref<string>(), busy = ref(false), cursor = ref<string | null>(null)
 const physicalPreview = ref<Awaited<ReturnType<typeof virtualDigitalApi.preview>>>()
 const records = ref<Awaited<ReturnType<typeof virtualDigitalApi.list>>['items']>([])
 const targets = computed(() => station.stations.filter(item => item.mode === 'simulation' && canStationExecute(item)))
 const target = computed(() => targets.value.find(item => item.station_id === stationId.value) ?? targets.value[0])
 const selected = computed(() => records.value.find(record => record.documentId === documentId.value))
-const canRun = computed(() => selected.value && target.value && station.eventsConnected && !experiments.busy && !busy.value)
+const maxEventsValid = computed(() => !signals.value.trim() || maxEvents.value === '' ||
+  (Number.isInteger(maxEvents.value) && maxEvents.value >= 1 && maxEvents.value <= maxCaptureEvents))
+const canRun = computed(() => selected.value && target.value && station.eventsConnected &&
+  maxEventsValid.value && !experiments.busy && !busy.value)
 let request = new AbortController()
 
 function resetRequest() {
@@ -51,6 +56,7 @@ function close(force = false) {
   name.value = ''
   signals.value = ''
   duration.value = 100
+  maxEvents.value = ''
   vectors.value = ''
   if (projectionInput.value) projectionInput.value.value = ''
   if (dialog.value?.open) dialog.value.close()
@@ -89,6 +95,7 @@ async function open() {
   nativeProjectOpen.value = true
   await submit(async signal => {
     await projects.loadProjects()
+    await experiments.loadAssignments()
     if (!signal.aborted) projectId.value = projects.selectedProjectId ?? projects.projects[0]?.project_id ?? ''
   })
 }
@@ -117,9 +124,10 @@ async function previewAssembly() {
   })
 }
 
-async function importProjection() {
+async function importProjection(update: boolean) {
   const selection = file.value, generated = projection.value, label = name.value.trim(), project = projectId.value
-  if ((!selection && !generated) || !label || !project) return
+  const base = selected.value
+  if ((!selection && !generated) || !label || !project || (update && !base)) return
   await submit(async signal => {
     if ((selection?.size ?? 0) > MAX_CIRCUIT_FILE_BYTES) throw new Error('Projection exceeds the circuit file size limit.')
     const text = generated ?? new TextDecoder('utf-8', { fatal: true }).decode(await selection!.arrayBuffer())
@@ -127,9 +135,11 @@ async function importProjection() {
     const graph = parseDocumentJson(text, 'structural')
     if (signal.aborted) return
     await virtualDigitalApi.validate(graph, signal)
-    const saved = await virtualDigitalApi.createCircuit(project, label, graph, signal)
+    const saved = update && base
+      ? await virtualDigitalApi.updateCircuit(base, label, graph, signal)
+      : await virtualDigitalApi.createCircuit(project, label, graph, signal)
     if (signal.aborted) return
-    records.value = [saved, ...records.value]
+    records.value = [saved, ...records.value.filter(record => record.documentId !== saved.documentId)]
     documentId.value = saved.documentId
     file.value = undefined
     projection.value = undefined
@@ -147,7 +157,11 @@ async function run() {
       station_id: selectedStation.station_id,
       circuit_document_id: circuit.documentId,
       circuit_revision: circuit.revision,
-      ...(items.length ? { capture_config: { signals: items, duration_ns: duration.value } } : {}),
+      ...(experiments.assignmentId ? { assignment_id: experiments.assignmentId } : {}),
+      ...(items.length ? { capture_config: {
+        signals: items, duration_ns: duration.value,
+        ...(maxEvents.value === '' ? {} : { max_events: maxEvents.value }),
+      } } : {}),
       ...(vectors.value.trim() ? { test_vectors: parseDocumentJson(vectors.value, 'structural') as ExperimentInput['test_vectors'] } : {}),
     }
     if (await experiments.runVirtualDocument(selectedStation, body)) {
@@ -177,7 +191,11 @@ async function run() {
       <legend>Save a CircuitGraph 1.3 projection</legend>
       <label>Projection file <input ref="projectionInput" type="file" accept=".json,application/json" @change="chooseFile"></label>
       <label>Circuit name <input v-model="name" maxlength="128"></label>
-      <button type="button" :disabled="(!file && !projection) || !name.trim()" @click="importProjection">Validate and save projection</button>
+      <button type="button" :disabled="(!file && !projection) || !name.trim()" @click="importProjection(false)">Validate and save projection</button>
+      <button v-if="virtualCircuitUpdateAvailable" type="button"
+        :disabled="(!file && !projection) || !name.trim() || !selected" @click="importProjection(true)">
+        Update selected revision
+      </button>
     </fieldset>
     <button v-if="virtualAssemblyPreviewAvailable && projection" type="button" :disabled="busy" @click="previewAssembly">Preview projected circuit</button>
     <section v-if="physicalPreview" aria-label="Simulation preview">
@@ -193,6 +211,7 @@ async function run() {
         <option v-for="record in records" :key="record.documentId" :value="record.documentId">{{ record.name }} (revision {{ record.revision }})</option>
       </select>
     </label>
+    <button v-if="projectId" type="button" :disabled="busy" @click="loadRecords()">Refresh saved revisions</button>
     <button v-if="cursor" type="button" :disabled="busy" @click="loadRecords(true)">More circuits</button>
     <label>
       Virtual station
@@ -202,11 +221,25 @@ async function run() {
         <option v-for="item in targets" :key="item.station_id" :value="item.station_id">{{ item.station_id }}</option>
       </select>
     </label>
+    <label>
+      Assignment
+      <select v-model="experiments.assignmentId" :disabled="busy">
+        <option :value="null">No assignment</option>
+        <option v-for="assignment in experiments.assignments" :key="assignment.assignment_id" :value="assignment.assignment_id">
+          {{ assignment.title }}
+        </option>
+      </select>
+    </label>
     <fieldset :disabled="busy">
       <legend>Capture and stimuli</legend>
       <label>Signal names (comma-separated) <input v-model="signals"></label>
       <label>Duration (ns) <input v-model.number="duration" type="number" min="1"></label>
+      <label>Maximum digital events <input v-model.number="maxEvents" type="number" min="1" :max="maxCaptureEvents"
+        :disabled="!signals.trim()" :aria-invalid="!maxEventsValid"
+        :aria-describedby="!maxEventsValid ? 'virtual-digital-event-limit' : undefined"></label>
+      <p v-if="!maxEventsValid" id="virtual-digital-event-limit">Enter a whole number between 1 and 1,000,000.</p>
       <label>Test vectors (JSON) <textarea v-model="vectors" rows="3" /></label>
+      <p>Capture trigger is unavailable for Virtual Digital.</p>
     </fieldset>
     <p v-if="error" role="alert">{{ error }}</p>
     <div class="virtual-digital-actions">

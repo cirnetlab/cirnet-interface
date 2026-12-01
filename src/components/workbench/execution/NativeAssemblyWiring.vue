@@ -4,9 +4,18 @@ import type { CircuitGraphV13 } from '@cirnet/contracts/dto'
 import type { NativePhysicalEndpoint } from './nativeDesign'
 
 const props = defineProps<{ schematics: { id: string; title: string | null }[]; graph?: CircuitGraphV13; disabled: boolean }>()
-const emit = defineEmits<{ read: [schematic: string]; add: [schematic: string, start: NativePhysicalEndpoint, end: NativePhysicalEndpoint] }>()
-const schematic = ref(''), start = ref(''), end = ref('')
-watch([schematic, () => props.graph], () => { start.value = end.value = '' })
+const emit = defineEmits<{
+  read: [schematic: string]
+  add: [schematic: string, start: NativePhysicalEndpoint, end: NativePhysicalEndpoint]
+  remove: [link: string]
+}>()
+const schematic = ref(''), start = ref(''), end = ref(''), link = ref('')
+watch([schematic, () => props.graph], () => { start.value = end.value = link.value = '' })
+const links = computed(() => {
+  const graph = props.graph
+  if (graph?.provenance.kind !== 'native' || graph.provenance.schematic_id !== schematic.value) return []
+  return graph.physical?.links ?? []
+})
 const endpoints = computed(() => {
   const graph = props.graph
   if (!graph?.physical || graph.provenance.kind !== 'native' || graph.provenance.schematic_id !== schematic.value) return []
@@ -62,6 +71,18 @@ function add() {
           </select>
         </label>
         <button type="button" :disabled="!canAdd" @click="add">Connect assembly endpoints</button>
+      </template>
+      <template v-if="links.length">
+        <label>Existing physical link
+          <select v-model="link" aria-label="Existing physical link">
+            <option value="">Select a link</option>
+            <option v-for="wire in links" :key="wire.id" :value="wire.id">
+              {{ wire.start.kind === 'port' ? wire.start.instance + ' · ' + wire.start.port : wire.start.board + ' · ' + wire.start.contact }}
+              → {{ wire.end.kind === 'port' ? wire.end.instance + ' · ' + wire.end.port : wire.end.board + ' · ' + wire.end.contact }}
+            </option>
+          </select>
+        </label>
+        <button type="button" :disabled="!link" @click="emit('remove', link)">Delete physical link</button>
       </template>
     </fieldset>
   </details>

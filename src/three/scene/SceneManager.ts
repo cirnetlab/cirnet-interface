@@ -6,17 +6,17 @@ import { getDefinition } from '../../data/editorCatalog'
 import { moduleWorldPose } from '../../electrical/mounting/modulePose'
 import type { MountCandidate } from '../../electrical/mounting/mounting'
 import { applyPackageSimulation, setPackagePinHighlight } from '../package/PackageModel'
-import { getPartForType, getPartForModule, physicalDescriptorForPart } from '../../data/partCatalog'
+import { getPartForType, getPartForModule, physicalDescriptorForPart, type PartDefinition } from '../../data/partCatalog'
 import { canUpdatePackageAppearance, updatePackageAppearance } from '../package/PackageModel'
-import { updateFlexiblePackageGeometry } from '../package/FlexiblePackageGeometry'
-import { updateMountedPackageInsertion } from '../package/MountedPackageInsertion'
+import { drawFlexibleFootprint, updateFlexiblePackageGeometry } from '../package/FlexiblePackageGeometry'
+import { updateMountedPackageInsertion, updateRigidPackageInsertion } from '../package/MountedPackageInsertion'
 import { updateLabelModel } from '../labels/LabelModel'
 import { synchronizeLabelBoardPoses } from '../../geometry/placement/labelBoardPose'
 import { displaySegmentsFromPinEvidence, type ObservedPinLevels } from '../package/DisplayPinEvidence'
 import type { ContactControlHit } from '../../editor/interaction/contactInteraction'
 import { MM_TO_WORLD } from '../../data/partCatalog'
 import { MeshBasicMaterial, SphereGeometry } from 'three'
-import { isFlexibleMount } from '../../electrical/mounting/flexibleGeometry'
+import { isFlexibleMount, type FlexibleGeometry } from '../../electrical/mounting/flexibleGeometry'
 import { createStudioEnvironment } from '../StudioEnvironment'
 import type { WebGLRenderer } from 'three'
 import { setPackagePinLabels } from '../package/PackagePinLabels'
@@ -436,16 +436,41 @@ export function createSceneManager({ renderer, canvas, onBeforeRender, onRender,
     scene, camera, grid, models, wires,
     requestRender: schedule,
     endpointPosition,
-    showAssemblyPlacements(placements: readonly { id: string; position: [number, number, number] }[], selected: string) {
+    showAssemblyPlacements(placements: readonly {
+      id: string
+      position: [number, number, number]
+      type?: string
+      part?: PartDefinition
+      flexible?: { part: PartDefinition; geometry: FlexibleGeometry }
+      rigid?: { boardType: string; contacts: { pinId: string; contactId: string }[] }
+      transform?: readonly [number,number,number,number,number,number,number,number,number]
+    }[], selected: string) {
       for (const marker of [...assemblyMarkers.children]) {
         marker.removeFromParent()
         disposeObject(marker)
       }
       for (const placement of placements) {
-        const geometry = new SphereGeometry(.12, 12, 8)
-        const material = new MeshBasicMaterial({ color: placement.id === selected ? '#f1cd77' : '#71afe7' })
-        const marker = new Mesh(geometry, material)
-        marker.position.set(...placement.position).multiplyScalar(MM_TO_WORLD)
+        const model = placement.type ? buildComponent({
+          id: placement.id, type: placement.type,
+          ...(placement.part ? { physicalDescriptor: physicalDescriptorForPart(placement.part) } : {}),
+        }) : undefined
+        const marker = model ?? new Mesh(new SphereGeometry(.12, 12, 8),
+            new MeshBasicMaterial({ color: placement.id === selected ? '#f1cd77' : '#71afe7' }))
+        const position = placement.position.map(value => value * MM_TO_WORLD)
+        if (model && placement.flexible) {
+          drawFlexibleFootprint(model, placement.flexible.part, placement.flexible.geometry)
+        }
+        if (model && placement.part && placement.rigid) {
+          updateRigidPackageInsertion(model, placement.part, placement.rigid.boardType, placement.rigid.contacts)
+        }
+        if (placement.transform) {
+          const [xx, xy, xz, yx, yy, yz, zx, zy, zz] = placement.transform
+          marker.matrixAutoUpdate = false
+          marker.matrix.set(xx, xy, xz, position[0], yx, yy, yz, position[1], zx, zy, zz, position[2], 0, 0, 0, 1)
+        } else {
+          marker.position.set(...placement.position).multiplyScalar(MM_TO_WORLD)
+        }
+        if (model && placement.id === selected) model.add(createSelectionOutline(model))
         marker.userData.assemblyId = placement.id
         assemblyMarkers.add(marker)
       }
@@ -456,7 +481,21 @@ export function createSceneManager({ renderer, canvas, onBeforeRender, onRender,
       if (!validPointer(x, y)) return
       ray(x, y)
       scene.updateMatrixWorld(true)
-      return raycaster.intersectObjects(assemblyMarkers.children, false)[0]?.object.userData.assemblyId
+      let object: Object3D | null | undefined = raycaster.intersectObjects(assemblyMarkers.children, true)
+        .find(hit => !ignored(hit.object))?.object
+      while (object && object.parent !== assemblyMarkers) object = object.parent
+      return object?.userData.assemblyId
+    },
+    previewAssemblyTranslation(id: string, origin: Vector3, delta: Vector3) {
+      const marker = assemblyMarkers.children.find(object => object.userData.assemblyId === id)
+      if (!marker) return
+      const position = origin.clone().add(delta)
+      if (marker.matrixAutoUpdate) marker.position.copy(position)
+      else {
+        marker.matrix.setPosition(position)
+        marker.matrixWorldNeedsUpdate = true
+      }
+      schedule()
     },
     setFlexibleEditing(value:boolean){flexibleEditing=value;updateFlexibleHandles();schedule()},
     flexibleHandlePosition(handle:FlexibleHandle['handle']){updateFlexibleHandles();return flexibleHandles.visible?flexibleHandles.children.find(item=>item.userData.flexibleHandle===handle)?.position.clone()??null:null},

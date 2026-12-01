@@ -8,6 +8,7 @@ export const virtualDigitalAvailable = [
   'validateVirtualCircuit', 'listVirtualCircuits', 'createVirtualCircuit', 'createVirtualExperiment',
 ].every(hasOperation)
 export const virtualAssemblyPreviewAvailable = hasOperation('previewVirtualCircuit')
+export const virtualCircuitUpdateAvailable = hasOperation('saveVirtualCircuit')
 
 interface CircuitSelection {
   documentId: string
@@ -39,6 +40,12 @@ export const virtualDigitalApi = {
   async createCircuit(projectId: string, name: string, graph: unknown, signal: AbortSignal): Promise<CircuitSelection> {
     const result = await callAvailableOperation(apiClient, 'createVirtualCircuit', {
       path: { project_id: projectId }, body: { name, graph }, signal,
+    })
+    return selection(result as CircuitSummary)
+  },
+  async updateCircuit(current: CircuitSelection, name: string, graph: unknown, signal: AbortSignal): Promise<CircuitSelection> {
+    const result = await callAvailableOperation(apiClient, 'saveVirtualCircuit', {
+      path: { document_id: current.documentId }, body: { name, graph, base_revision: current.revision }, signal,
     })
     return selection(result as CircuitSummary)
   },

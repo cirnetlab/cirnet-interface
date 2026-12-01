@@ -1,8 +1,6 @@
-import type { AnySupportedAssignmentDefinition as AssignmentDefinition } from '@cirnet/contracts/dto'
-import type { CircuitGraph } from '../../types/circuit'
+import type { AssignmentDefinitionV3 as AssignmentDefinition, CircuitGraphV13 } from '@cirnet/contracts/dto'
 import { parseLab } from '../../contracts/validation'
 import { parseDocumentJson } from '../../domain/document/json'
-import { parseCircuitFile } from '../../domain/document/circuitFile'
 
 export function parseBitAssignments(text:string):Record<string,0|1> {
   if(!text.trim())return {}
@@ -18,9 +16,9 @@ export function parseBitAssignments(text:string):Record<string,0|1> {
 }
 
 export function parseAuthoringDefinition(text:string):AssignmentDefinition {
-  return parseLab('AnySupportedAssignmentDefinition',parseDocumentJson(text))
+  return parseLab('AssignmentDefinitionV3',parseDocumentJson(text))
 }
 
-export function copyReferenceDesign(definition:AssignmentDefinition,graph:CircuitGraph):AssignmentDefinition {
-  return parseAuthoringDefinition(JSON.stringify({...definition,...(graph.schema_version==='1.2'?{schema_version:'2.0'}:{}),reference_design_graph:parseCircuitFile(JSON.stringify(graph))}))
+export function copyReferenceDesign(definition:AssignmentDefinition,graph:CircuitGraphV13):AssignmentDefinition {
+  return parseAuthoringDefinition(JSON.stringify({...definition,reference_design_graph:graph}))
 }

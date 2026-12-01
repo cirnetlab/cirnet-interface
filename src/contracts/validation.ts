@@ -51,6 +51,49 @@ export function parseLab<K extends keyof ContractMap>(name: K, value: unknown, p
   finite(data, '', profile)
   validateSignalDomains(name,data,profile)
   validateLabelAnnotations(name,data,profile)
+  if (name === 'AssignmentDefinitionV3') {
+    const definition = data as ContractMap['AssignmentDefinitionV3']
+    unique(definition.lab_endpoints, 'endpoint_id', '/lab_endpoints', profile)
+    definition.lab_endpoints.forEach((entry, index) => endpoint(entry, `/lab_endpoints/${index}`, profile))
+    if (definition.reference_design_graph) {
+      try { parseStructural('CircuitGraphV13', definition.reference_design_graph, profile) }
+      catch (error) { prefix(error, '/reference_design_graph') }
+    }
+    if (definition.reference_topology_graph) {
+      try { parseLab('DetectedTopologyGraph', definition.reference_topology_graph, profile) }
+      catch (error) { prefix(error, '/reference_topology_graph') }
+    }
+    const profiles = definition.instructor_pin_profiles ?? []
+    unique(profiles, 'profile_id', '/instructor_pin_profiles', profile)
+    profiles.forEach((entry, index) => unique(entry.pins, 'pin_id', `/instructor_pin_profiles/${index}/pins`, profile))
+  }
+  if (name === 'AssignmentAuthoringCreateV3' || name === 'AssignmentAuthoringSaveV3' || name === 'AssignmentAuthoringDocumentV3') {
+    const document = data as ContractMap['AssignmentAuthoringDocumentV3']
+    try { parseLab('AssignmentDefinitionV3', document.definition, profile) }
+    catch (error) { prefix(error, '/definition') }
+    if (name === 'AssignmentAuthoringDocumentV3') {
+      if (document.assignment_id !== document.definition.assignment_id) contractIssue('Assignment identity differs from its definition.', '/definition/assignment_id', 'ASSIGNMENT_ID_MISMATCH', profile)
+      if (document.title !== document.definition.title) contractIssue('Assignment title differs from its definition.', '/definition/title', 'ASSIGNMENT_TITLE_MISMATCH', profile)
+    }
+  }
+  if (name === 'AssignmentAuthoringDocumentV3' || name === 'AssignmentAuthoringSummaryV3') {
+    const { published, published_revision: revision, revision: head } = data as ContractMap['AssignmentAuthoringSummaryV3']
+    if ((revision === null) === published || revision !== null && revision > head) {
+      contractIssue('The published revision is inconsistent with the authoring head.', '/published_revision', 'ASSIGNMENT_PUBLICATION_MISMATCH', profile)
+    }
+  }
+  if (name === 'AssignmentAuthoringPageV3') {
+    (data as ContractMap['AssignmentAuthoringPageV3']).items.forEach((item, index) => {
+      try { parseLab('AssignmentAuthoringSummaryV3', item, profile) }
+      catch (error) { prefix(error, `/items/${index}`) }
+    })
+  }
+  if ((name === 'AssignmentViewV3' || name === 'InstructorAssignmentDocumentV3') &&
+      (data as ContractMap['AssignmentViewV3']).document_kind === 'instructor') {
+    const definition = Object.fromEntries(Object.entries(data as object).filter(([key]) =>
+      !['document_kind', 'owner_id', 'published', 'feedback_policy'].includes(key)))
+    parseLab('AssignmentDefinitionV3', definition, profile)
+  }
   if (name === 'PublicStationCapabilities') instruments((data as ContractMap['PublicStationCapabilities']).instrument_capabilities, '/instrument_capabilities', profile)
   if (name === 'StationDescriptor') {
     const descriptor=data as ContractMap['StationDescriptor']

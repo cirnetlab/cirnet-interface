@@ -26,7 +26,7 @@ export const useAssignmentStore=defineStore('assignment-authoring',{
   newDraft(id:string,discard=false){
    if(!this.canAuthor||this.pending)return false
    if(this.dirty&&!discard){this.error='Confirm replacement before discarding assignment edits.';return false}
-   ++this.selectionVersion;this.binding=null;this.draft=parseAuthoringDefinition(JSON.stringify({schema_version:'1.0',assignment_id:id,title:'Untitled assignment',lab_endpoints:[],assessment_policy:'FUNCTIONAL_ONLY'}))
+   ++this.selectionVersion;this.binding=null;this.draft=parseAuthoringDefinition(JSON.stringify({schema_version:'3.0',assignment_id:id,title:'Untitled assignment',lab_endpoints:[],assessment_policy:'FUNCTIONAL_ONLY'}))
    this.definitionText=JSON.stringify(this.draft,null,2);this.unappliedDefinition=false;++this.editRevision;this.savedEditRevision=-1;this.phase='local';this.error=null;this.requestedAssignmentId=null;return true
   },
   setDefinitionText(text:string){

@@ -19,10 +19,11 @@ export function fitSchematicCoordinates(positions: readonly [string, string][]) 
   }
   const width = Number(max[0] - min[0]), height = Number(max[1] - min[1])
   const scale = Math.min(520 / (width || 1), 160 / (height || 1))
-  return ([x, y]: [string, string]): [number, number] => [
+  const position = ([x, y]: [string, string]): [number, number] => [
     (600 - width * scale) / 2 + Number(BigInt(x) - min[0]) * scale,
     (230 - height * scale) / 2 + Number(BigInt(y) - min[1]) * scale,
   ]
+  return { position, scale }
 }
 
 /** Deterministic presentation coordinates for the logical links already declared in the graph. */

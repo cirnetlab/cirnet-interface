@@ -13,6 +13,7 @@ import { useWorkspaceMessageStore } from '../../../stores/workbench/workspaceMes
 import { executeFileCommand, type FileCommand, type FileMenuItem } from './fileCommands'
 import { editingTools, focusWorkbenchCanvas, tabIndexForKey } from './workspaceCommands'
 import { ribbonTabs, type RibbonTab } from '../../../config/workbenchChrome'
+const props = defineProps<{ inert?: boolean }>()
 const circuit = useCircuitStore()
 const ui = useUiStore()
 const workspace = useWorkspaceStore()
@@ -173,6 +174,7 @@ async function toggleFullscreen() {
   }
 }
 function shortcuts(event: KeyboardEvent) {
+  if (props.inert) return
   if (!(event.ctrlKey || event.metaKey)) return
   const key = event.key.toLowerCase()
   const target = event.target as HTMLElement | null
@@ -203,7 +205,7 @@ onUnmounted(() => {
 })
 </script>
 <template>
-  <header class="app-titlebar">
+  <header class="app-titlebar" :inert="props.inert">
     <div class="brand" aria-label="CIRNET LAB"><span class="brand-mark"><img :src="iconUrl('favicon')" alt="" width="38" height="38" /></span><strong><span class="brand-circuit">CIRNET</span> <span class="brand-remote">LAB</span></strong></div>
     <div class="header-command-strip">
       <div class="quick-actions" role="group" aria-label="Edit history">

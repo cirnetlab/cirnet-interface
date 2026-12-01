@@ -4,9 +4,9 @@ import {createPinia,setActivePinia} from 'pinia'
 import {configureApiClient} from '../../src/services/api/client'
 import {useAssignmentStore} from '../../src/stores/documents/assignments'
 import {copyReferenceDesign} from '../../src/application/assignments/authoring'
-import type {AssignmentDefinition,AssignmentAuthoringDocumentV2} from '@cirnet/contracts/dto'
-const definition:AssignmentDefinition={schema_version:'1.0',assignment_id:'author-and',title:'Original',lab_endpoints:[],assessment_policy:'FUNCTIONAL_ONLY'}
-const document:AssignmentAuthoringDocumentV2={schema_version:'2.0',assignment_id:'author-and',title:'Original',owner_id:'teacher',revision:1,published:false,published_revision:null,feedback_policy:'observed_only',created_at:1,updated_at:1,definition}
+import type {AssignmentDefinitionV3,AssignmentAuthoringDocumentV3} from '@cirnet/contracts/dto'
+const definition:AssignmentDefinitionV3={schema_version:'3.0',assignment_id:'author-and',title:'Original',lab_endpoints:[],assessment_policy:'FUNCTIONAL_ONLY'}
+const document:AssignmentAuthoringDocumentV3={schema_version:'3.0',assignment_id:'author-and',title:'Original',owner_id:'teacher',revision:1,published:false,published_revision:null,feedback_policy:'observed_only',created_at:1,updated_at:1,definition}
 function setup(){setActivePinia(createPinia());const store=useAssignmentStore();store.setScope('teacher','INSTRUCTOR');return store}
 const deferred=<T>()=>{let resolve!:(value:T)=>void;const promise=new Promise<T>(r=>resolve=r);return {promise,resolve}}
 test('author save ACK pins submitted revision while preserving newer teacher edits',async()=>{
@@ -69,23 +69,23 @@ test('a new raw source edit made during a confirmed open survives its late respo
  store.dispose()
 })
 
-test('flexible authoring selects v2 before mutation and retains its saved reference across reopen',async()=>{
+test('canonical authoring selects v3 before mutation and retains its saved reference across reopen',async()=>{
  const store=setup(),paths:string[]=[]
- const flexible=copyReferenceDesign(definition,{schema_version:'1.2',circuit_id:'private-reference',modules:[],connections:[],metadata:{retain:true}})
- let saved={...document,schema_version:'2.0',definition:flexible}
+ const flexible=copyReferenceDesign(definition,{schema_version:'1.3',circuit_id:'private-reference',instances:[],nets:[],provenance:{kind:'native',project_id:'project',schematic_id:'drawing',manifest_sha256:'a'.repeat(64),resources:[{id:'drawing',kind:'schematic',sha256:'b'.repeat(64)}]},presentation_json:'{"retain":true}'})
+ let saved={...document,schema_version:'3.0',definition:flexible}
  configureApiClient({fetcher:async(url,options)=>{
   paths.push(`${options?.method} ${String(url)}`)
-  if(!String(url).includes('/v2/'))return Response.json({code:'UNSUPPORTED_DOCUMENT_VERSION',message:'Use the supported assignment endpoint.',request_id:'assignment-version'},{status:422})
+  if(!String(url).includes('/v3/'))return Response.json({code:'UNSUPPORTED_DOCUMENT_VERSION',message:'Use the supported assignment endpoint.',request_id:'assignment-version'},{status:422})
   if(options?.method==='PATCH')saved={...saved,revision:2,published:true,published_revision:2}
   return Response.json(saved,{status:options?.method==='POST'?201:200})
  }})
  store.newDraft('author-and');store.editDefinition(flexible)
- assert.equal(await store.saveDraft(),true);assert.equal(store.binding?.schema_version,'2.0')
+ assert.equal(await store.saveDraft(),true);assert.equal(store.binding?.schema_version,'3.0')
  assert.equal(await store.publish(true,'observed_only'),true)
  assert.equal(await store.openDocument('author-and',true),true)
  assert.deepEqual(store.draft,flexible)
  assert.equal(store.binding?.published_revision,2)
- assert.deepEqual(paths.map(value=>value.replace(/^.*?(\/api\/)/,'$1')),['/api/v2/assignment-documents','/api/v2/assignment-documents/author-and/publication','/api/v2/assignment-documents/author-and'])
+ assert.deepEqual(paths.map(value=>value.replace(/^.*?(\/api\/)/,'$1')),['/api/v3/assignment-documents','/api/v3/assignment-documents/author-and/publication','/api/v3/assignment-documents/author-and'])
  assert.deepEqual(paths.map(value=>value.split(' ')[0]),['POST','PATCH','GET'])
  store.dispose()
 })

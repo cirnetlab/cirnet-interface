@@ -1,7 +1,8 @@
 import { Box3, Group, Mesh, Vector3, type BufferGeometry } from 'three'
-import { getPartForType, MM_TO_WORLD,packageLeadCollisionRadiusMm } from '../../data/partCatalog'
-import { inverseTransformPoint, isFlexibleMount, resolveFlexibleGeometry, rotationMatrix, subtractPoint } from '../../electrical/mounting/flexibleGeometry'
+import { getPartForType, MM_TO_WORLD,packageLeadCollisionRadiusMm, type PartDefinition } from '../../data/partCatalog'
+import { inverseTransformPoint, isFlexibleMount, resolveFlexibleGeometry, rotationMatrix, subtractPoint, type FlexibleGeometry } from '../../electrical/mounting/flexibleGeometry'
 import type { CircuitModule } from '../../types/circuit'
+import type { Point3 } from '../../types/circuit'
 import { createFlexibleLeadPathGeometry } from './LeadGeometry'
 import {packageLeadSweepOptions} from './PackageFeedthrough'
 
@@ -14,9 +15,17 @@ export function updateFlexiblePackageGeometry(group: Group, module: CircuitModul
   const signature = JSON.stringify(module.mount)
   if (signatures.get(group) === signature) return
   const geometry = resolveFlexibleGeometry(module, part, board), pose = module.mount.bodyPose
-  const yaw = rotationMatrix({ x: 0, y: pose.rotation.y, z: 0 })
-  const local = (point: {x:number;y:number;z:number}) => { const p = inverseTransformPoint(yaw, subtractPoint(point, pose.position)); return new Vector3(p.x, p.y, p.z) }
-  const direction = (point:{x:number;y:number;z:number}) => { const p=inverseTransformPoint(yaw,point);return new Vector3(p.x,p.y,p.z) }
+  drawFlexibleFootprint(group, part, geometry,
+    rotationMatrix({ x: 0, y: pose.rotation.y, z: 0 }), pose.rotation)
+  signatures.set(group, signature)
+}
+
+export function drawFlexibleFootprint(
+  group: Group, part: PartDefinition, geometry: FlexibleGeometry,
+  frame = geometry.matrix, bodyRotation: Point3 = { x: 0, y: 0, z: 0 },
+) {
+  const local = (point: Point3) => { const p = inverseTransformPoint(frame, subtractPoint(point, geometry.position)); return new Vector3(p.x, p.y, p.z) }
+  const direction = (point: Point3) => { const p=inverseTransformPoint(frame,point);return new Vector3(p.x,p.y,p.z) }
   // Construct replacements before mutating any live object.
   const replacements: {surface:Mesh<BufferGeometry>;geometry:BufferGeometry;points:Vector3[]}[] = []
   try {
@@ -37,7 +46,7 @@ export function updateFlexiblePackageGeometry(group: Group, module: CircuitModul
     }
     group.add(body)
   }
-  body.rotation.set(pose.rotation.x * Math.PI / 180, 0, pose.rotation.z * Math.PI / 180, 'YXZ')
+  body.rotation.set(bodyRotation.x * Math.PI / 180, 0, bodyRotation.z * Math.PI / 180, 'YXZ')
   const anchors: Record<string, number[]> = {}
   for (let i = 0; i < replacements.length; i++) {
     const replacement = replacements[i]!, lead = geometry.leads[i]!, old = replacement.surface.geometry
@@ -56,5 +65,4 @@ export function updateFlexiblePackageGeometry(group: Group, module: CircuitModul
   bounds.expandByScalar(packageLeadCollisionRadiusMm(part.package) * MM_TO_WORLD)
   group.userData.visualBounds = [bounds.min.toArray(),bounds.max.toArray()]
   group.userData.visualGeometryRevision = Number(group.userData.visualGeometryRevision ?? 0) + 1
-  signatures.set(group, signature)
 }

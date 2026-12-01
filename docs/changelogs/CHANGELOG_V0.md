@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+- Attach the committed native project projection to Assignment 3.0. Select assignments when running saved Virtual Digital circuits.
+
 ### Fixed
 
 - Build Windows CI inputs from the frozen Foundation Contracts revision and its relocated artifact allocator package.

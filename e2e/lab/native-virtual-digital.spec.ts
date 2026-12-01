@@ -119,10 +119,32 @@ test('runs a native AND projection and displays persisted digital evidence', asy
     await expect(editor).toHaveValue(bytes)
     await dialog.getByRole('button', { name: 'Redo native edit' }).click()
     await expect(editor).toHaveValue(movedBytes)
+    await graphical.getByRole('button', { name: 'Read linked component variants' }).click()
+    await graphical.getByLabel('Native component variant').selectOption({ label: 'source · r1 · logical (Virtual Digital fixture)' })
+    await graphical.getByLabel('Component reference').fill('SW3')
+    await graphical.getByLabel('Symbol X (nm)').fill('1500')
+    await graphical.getByLabel('Symbol Y (nm)').fill('5000')
+    await graphical.getByRole('button', { name: 'Place on sheet' }).click()
+    await expect(dialog.getByRole('status')).toHaveText('Native graphical edit saved.')
+    const withSource = JSON.parse(await editor.inputValue()).payload.schematic
+    expect(withSource.instances.at(-1)).toMatchObject({ reference: 'SW3', component: { component: 'source', revision: 'r1', variant: 'logical' } })
+    expect(withSource.points.at(-1)).toMatchObject({ pin: { symbol_pin: 'q', logical_pin: 'q' } })
+    await graphical.getByRole('button', { name: 'SW3 (unit-0)' }).click()
+    await graphical.getByRole('button', { name: 'Delete component' }).click()
+    await expect(dialog.getByRole('status')).toHaveText('Native graphical edit saved.')
+    await expect(editor).toHaveValue(movedBytes)
     await graphical.getByLabel('Start point').selectOption('G-left')
+    await graphical.getByLabel('End point').selectOption('CLK-tick')
+    await graphical.getByRole('button', { name: 'Connect points' }).click()
+    await expect(dialog.getByRole('alert')).toContainText('different authored signal domains')
+    await expect(editor).toHaveValue(movedBytes)
     await graphical.getByLabel('End point').selectOption('G-right')
     await graphical.getByRole('button', { name: 'Connect points' }).click()
-    await expect(dialog.getByRole('alert')).toContainText('Merging distinct authored nets')
+    await expect(dialog.getByRole('status')).toHaveText('Native graphical edit saved.')
+    const merged = JSON.parse(await editor.inputValue()).payload.schematic
+    expect(merged.nets.find((net: { id: string }) => net.id === 'right')).toBeUndefined()
+    expect(merged.nets.find((net: { id: string }) => net.id === 'left').points).toEqual(['G-left', 'SW1-q', 'SW2-q', 'G-right'])
+    await dialog.getByRole('button', { name: 'Undo native edit' }).click()
     await expect(editor).toHaveValue(movedBytes)
     await graphical.getByLabel('End point').selectOption('SW1-q')
     await graphical.getByRole('button', { name: 'Connect points' }).click()
@@ -338,6 +360,33 @@ test('runs a native AND projection and displays persisted digital evidence', asy
   await expect(page.getByRole('heading', { name: 'Logic Analyzer', exact: true })).toBeVisible()
   await expect(page.getByRole('complementary', { name: 'Logic analyzer channels' }).getByText('L.sense', { exact: true })).toBeVisible()
   expect(replay).toEqual([])
+  if (source) {
+    await page.goto('/')
+    await (await selectRun(page)).getByRole('button', { name: 'Virtual Digital', exact: true }).click()
+    await dialog.getByRole('combobox', { name: 'Remote project' }).selectOption(document.project_id)
+    await dialog.getByRole('combobox', { name: 'Saved circuit revision' }).selectOption(document.document_id)
+    await dialog.getByLabel('Projection file').setInputFiles(source)
+    await dialog.getByLabel('Circuit name').fill('Revised native digital projection')
+    const updatePath = '/api/v3/circuits/' + document.document_id
+    const saving = page.waitForResponse(response => new URL(response.url()).pathname === updatePath &&
+      response.request().method() === 'PUT')
+    await dialog.getByRole('button', { name: 'Update selected revision' }).click()
+    const saved = await saving
+    expect(saved.status()).toBe(200)
+    expect(saved.request().postDataJSON().base_revision).toBe(document.revision)
+    expect(await saved.json()).toMatchObject({ document_id: document.document_id, revision: document.revision + 1 })
+  }
+  if (nativeToken) {
+    await page.goto('/')
+    await page.getByRole('button', { name: 'Native project', exact: true }).click()
+    const main = page.getByRole('main', { name: 'Circuit workbench' })
+    await main.getByLabel('Project helper token').fill(nativeToken)
+    await main.getByRole('button', { name: 'Open native project', exact: true }).click()
+    await main.getByLabel('Native document', { exact: true }).selectOption('schematic')
+    await expect(main.getByRole('region', { name: 'Native schematic' })).toBeVisible()
+    await main.getByRole('button', { name: 'Generate CircuitGraph 1.3' }).click()
+    await expect(main.getByRole('status')).toHaveText('Projection ready for validation and saving.')
+  }
   console.log(JSON.stringify({
     nativeExperimentId: createdRecord.experiment_id, captureId: capture!.capture_id, captureSha256, sampleCount: evidence.sample_count,
     circuitRevision: document.revision, replayedWrites: replay.length,

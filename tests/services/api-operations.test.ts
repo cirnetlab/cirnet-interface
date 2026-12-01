@@ -10,13 +10,13 @@ import {sessionFixture} from '../helpers/auth'
 
 test('native browser operations preserve their reviewed method and route bindings', () => {
   const expected = {
-    listAssignmentDocumentsV2: ['GET', '/api/v2/assignment-documents'],
-    createAssignmentDocumentV2: ['POST', '/api/v2/assignment-documents'],
-    getAssignmentDocumentV2: ['GET', '/api/v2/assignment-documents/{assignment_id}'],
-    saveAssignmentDocumentV2: ['PUT', '/api/v2/assignment-documents/{assignment_id}'],
-    publishAssignmentDocumentV2: ['PATCH', '/api/v2/assignment-documents/{assignment_id}/publication'],
-    listAssignmentsV2: ['GET', '/api/v2/assignments'],
-    getAssignmentV2: ['GET', '/api/v2/assignments/{assignment_id}'],
+    listAssignmentDocumentsV3: ['GET', '/api/v3/assignment-documents'],
+    createAssignmentDocumentV3: ['POST', '/api/v3/assignment-documents'],
+    getAssignmentDocumentV3: ['GET', '/api/v3/assignment-documents/{assignment_id}'],
+    saveAssignmentDocumentV3: ['PUT', '/api/v3/assignment-documents/{assignment_id}'],
+    publishAssignmentDocumentV3: ['PATCH', '/api/v3/assignment-documents/{assignment_id}/publication'],
+    listAssignmentsV3: ['GET', '/api/v3/assignments'],
+    getAssignmentV3: ['GET', '/api/v3/assignments/{assignment_id}'],
     previewCircuitV2: ['POST', '/api/v2/circuits/physical-preview'],
     validateCircuitV2: ['POST', '/api/v2/circuits/validate'],
     getCircuitV2: ['GET', '/api/v2/circuits/{document_id}'],

@@ -1,15 +1,16 @@
 import { fileCommand, expectEventConnection, selectRun } from '../helpers/workbench-ui'
 import {test,expect,type Browser,type BrowserContext,type Page} from '@playwright/test'
 import {createHash,randomUUID} from 'node:crypto'
-import type {ExperimentCreate,ExperimentRecord} from '@cirnet/contracts/dto'
+import type {ExperimentRecord} from '@cirnet/contracts/dto'
+import {readFile} from 'node:fs/promises'
 import {parseStructural} from '../../src/contracts/structural'
 import {decodeDigitalCapture} from '../../src/services/captures/digital'
-const origin='http://127.0.0.1:14173'
-const experimentCreatePath='/api/v2/experiments'
+const origin=process.env.CIRNET_E2E_API_TARGET ?? 'http://127.0.0.1:14173'
+const experimentCreatePath='/api/v3/experiments'
+const nativeProjection=process.env.CIRNET_E2E_NATIVE_PROJECTION_FILE
 const assignmentPanel=(page:Page)=>page.getByRole('region',{name:'Assignments',exact:true})
 const historyPanel=(page:Page)=>page.getByRole('region',{name:'Experiment history and queue',exact:true})
 const graph=(name='AND working circuit')=>({schema_version:'1.0',circuit_id:'w6-and-circuit',modules:[{id:'X',type:'DIGITAL_SWITCH',properties:{state:false}},{id:'Y',type:'DIGITAL_SWITCH',properties:{state:true}},{id:'G',type:'74HC08'},{id:'L',type:'LED'},{id:'BB',type:'BREADBOARD'}],connections:[{source:'X.OUT',destination:'G.A1'},{source:'Y.OUT',destination:'G.B1'},{source:'G.Y1',destination:'L.IN'}],metadata:{name,opaque_extension:{retain:['exact',7]}}})
-const definition=(id:string,title:string)=>({schema_version:'1.0',assignment_id:id,title,assessment_policy:'FUNCTIONAL_ONLY',lab_endpoints:[{endpoint_id:'x',role:'INPUT_SOURCE',design_port:'X.OUT'},{endpoint_id:'y',role:'OUTPUT_SENSE',design_port:'L.IN'}],expected_behavior:{expected_signals:[{signal:'y',time_ns:10,value:0}]},reference_design_graph:graph()})
 async function admin(browser:Browser){const context=await browser.newContext({baseURL:origin}),session=parseStructural('SessionView',await(await context.request.get('/api/auth/session')).json());const response=await context.request.post('/api/auth/login',{headers:{Origin:origin,'X-CIRNET-CSRF':session.csrf_token},data:{username:'e2e_admin',password:process.env.CIRNET_E2E_ADMIN_PASSWORD!}});expect(response.status()).toBe(200);return {context,session:parseStructural('SessionView',await response.json())}}
 async function createUser(context:BrowserContext,csrf:string,role:'INSTRUCTOR'|'STUDENT'){const username=`w6_${role.toLowerCase()}_${randomUUID().slice(0,8)}`,password=`secret-${randomUUID()}`;expect((await context.request.post('/api/admin/users',{headers:{Origin:origin,'X-CIRNET-CSRF':csrf},data:{username,password,display_name:username,role}})).status()).toBe(201);return {username,password}}
 async function login(page:Page,user:{username:string;password:string}){await page.goto('/');await page.getByRole('button',{name:'Open account',exact:true}).click();await page.getByLabel('Username',{exact:true}).fill(user.username);await page.getByLabel('Password',{exact:true}).fill(user.password);await page.getByRole('button',{name:'Sign in',exact:true}).click();await expect(page.getByRole('button',{name:'Sign out',exact:true})).toBeVisible();await page.getByRole('button',{name:'Close account',exact:true}).click();await expectEventConnection(page)}
@@ -23,6 +24,35 @@ async function title(page:Page,value:string){
 async function save(page:Page,revision:number){await assignmentPanel(page).getByRole('button',{name:'Save assignment draft',exact:true}).click();await expect(assignmentPanel(page).getByLabel('Assignment save status',{exact:true})).toContainText(`revision ${revision}`);await expect(assignmentPanel(page).getByLabel('Assignment save status',{exact:true})).toContainText('saved')}
 async function endpoint(page:Page,id:string,role:string,target:string){const panel=assignmentPanel(page);await panel.getByLabel('Endpoint ID',{exact:true}).fill(id);await panel.getByLabel('Endpoint role',{exact:true}).selectOption(role);await panel.getByLabel('Endpoint target',{exact:true}).fill(target);await panel.getByRole('button',{name:'Add assignment endpoint',exact:true}).click()}
 async function history(page:Page){await fileCommand(page, 'History');await expect(historyPanel(page)).toBeVisible()}
+
+const virtualDialog = (page: Page) => page.getByRole('dialog', { name: 'Virtual Digital', exact: true })
+const runSavedCircuit = (page: Page) => virtualDialog(page).getByRole('button', { name: 'Run saved circuit', exact: true })
+
+async function saveNativeCircuit(page: Page, projection: string) {
+  await fileCommand(page, 'Open Project')
+  const projects = page.getByRole('region', { name: 'Project Manager', exact: true })
+  await projects.getByLabel('New project name', { exact: true }).fill('Canonical AND ' + randomUUID())
+  await projects.getByRole('button', { name: 'Create project', exact: true }).click()
+  await expect(projects.getByRole('button', { name: 'Update project', exact: true })).toBeEnabled()
+  await (await selectRun(page)).getByRole('button', { name: 'Virtual Digital', exact: true }).click()
+  const dialog = virtualDialog(page)
+  await dialog.getByLabel('Projection file').setInputFiles(projection)
+  await dialog.getByLabel('Circuit name').fill('Canonical AND')
+  const saving = page.waitForResponse(response => response.request().method() === 'POST' &&
+    new URL(response.url()).pathname.startsWith('/api/v3/projects/') && response.status() === 201)
+  await dialog.getByRole('button', { name: 'Validate and save projection', exact: true }).click()
+  const document = await (await saving).json()
+  expect(document.graph.schema_version).toBe('1.3')
+  expect(document.graph.provenance.kind).toBe('native')
+  await expect(dialog.getByLabel('Saved circuit revision')).toHaveValue(document.document_id)
+  await expect(runSavedCircuit(page)).toBeEnabled()
+  return { id: document.document_id as string, revision: document.revision as number }
+}
+
+function expectSavedRevision(body: unknown, circuit: { id: string; revision: number }) {
+  expect(body).toMatchObject({ circuit_document_id: circuit.id, circuit_revision: circuit.revision })
+  expect(body).not.toHaveProperty('circuit_graph')
+}
 
 test('instructor drafts publish stable student views and CAS conflicts preserve local answers for a fork',async({browser})=>{
  test.setTimeout(120_000)
@@ -55,6 +85,7 @@ test('instructor drafts publish stable student views and CAS conflicts preserve 
 
 test('a student submits typed pre-run vectors to the real virtual AND circuit and restores captured history without replaying Run',async({page,browser,context})=>{
  test.setTimeout(90_000)
+ test.skip(!nativeProjection, 'Requires the selected native CircuitGraph 1.3 fixture')
  const requests:{method:string;path:string;status:number;requestId:string|null}[]=[]
  let creates=0,runs=0,serverHellos=0
  let webSocketFrames=0
@@ -85,13 +116,49 @@ test('a student submits typed pre-run vectors to the real virtual AND circuit an
  })
  const setup=await admin(browser),student=await createUser(setup.context,setup.session.csrf_token,'STUDENT'),id=`and-${randomUUID()}`
  try{
-  const created=await setup.context.request.post('/api/v2/assignment-documents',{headers:{Origin:origin,'X-CIRNET-CSRF':setup.session.csrf_token},data:{definition:definition(id,'Capture AND exercise')}});expect(created.status()).toBe(201)
-  expect((await setup.context.request.patch(`/api/v2/assignment-documents/${id}/publication`,{headers:{Origin:origin,'X-CIRNET-CSRF':setup.session.csrf_token},data:{base_revision:1,published:true}})).status()).toBe(200)
-  await login(page,student);await importGraph(page);const canvas=page.getByLabel('Three-dimensional circuit workspace',{exact:true});await canvas.evaluate(element=>element.setAttribute('data-w6-canvas','history-preserved'))
-  await openAssignments(page);await assignmentPanel(page).getByRole('button',{name:'Use assignment Capture AND exercise',exact:true}).click();await page.getByRole('button',{name:'Close Assignments',exact:true}).click()
-  await page.getByRole('button',{name:'Open Inspector',exact:true}).click();await page.getByLabel('Capture duration (ns)',{exact:true}).fill('40');await page.getByLabel('Capture signals',{exact:true}).fill('y');await page.getByLabel('Capture signals',{exact:true}).press('Tab');await page.getByLabel('Capture maximum events',{exact:true}).fill('100');await page.getByLabel('Test vector time (ns)',{exact:true}).fill('20');await page.getByLabel('Test vector inputs',{exact:true}).fill('x=1');await page.getByRole('button',{name:'Add test vector',exact:true}).click();await expect(page.getByLabel('Include trigger in next Run',{exact:true})).toBeDisabled();await page.getByRole('button',{name:'Close Inspector',exact:true}).click()
-  let captureCreate!:(value:{submitted:ExperimentCreate;record:ExperimentRecord})=>void,rejectCreate!:(reason:unknown)=>void,createPosts=0
-  const actualCreate=new Promise<{submitted:ExperimentCreate;record:ExperimentRecord}>((resolve,reject)=>{captureCreate=resolve;rejectCreate=reject})
+  const reference = JSON.parse(await readFile(nativeProjection!, 'utf8'))
+  const headers = {Origin:origin,'X-CIRNET-CSRF':setup.session.csrf_token}
+  const assignmentPath = `/api/v3/assignment-documents/${id}`
+  const created = await setup.context.request.post('/api/v3/assignment-documents', { headers, data: { definition: {
+    schema_version: '3.0', assignment_id: id, title: 'Capture AND exercise', assessment_policy: 'FUNCTIONAL_ONLY',
+    lab_endpoints: [], reference_design_graph: reference,
+    expected_behavior: { expected_signals: [{ signal: 'L.sense', time_ns: 70, value: 1 }] },
+  } } })
+  expect(created.status()).toBe(201)
+  expect(await created.json()).toMatchObject({revision:1,published:false})
+  const published = await setup.context.request.patch(assignmentPath + '/publication', { headers, data:{base_revision:1,published:true} })
+  expect(published.status()).toBe(200)
+  expect(await published.json()).toMatchObject({published_revision:2,published:true})
+  await login(page,student)
+  const publicResponse = await context.request.get(`/api/v3/assignments/${id}`)
+  expect(publicResponse.status()).toBe(200)
+  const publicView = await publicResponse.json()
+  expect(publicView.document_kind).toBe('student')
+  expect(publicView).not.toHaveProperty('expected_behavior')
+  expect(publicView).not.toHaveProperty('reference_design_graph')
+  expect([403,404]).toContain((await context.request.get(assignmentPath)).status())
+
+  const canvas=page.getByLabel('Three-dimensional circuit workspace',{exact:true})
+  await canvas.evaluate(element=>element.setAttribute('data-w6-canvas','history-preserved'))
+  const circuit = await saveNativeCircuit(page,nativeProjection!)
+  const dialog = virtualDialog(page)
+  await dialog.getByLabel('Assignment', {exact:true}).selectOption(id)
+  await dialog.getByLabel('Duration (ns)', {exact:true}).fill('100')
+  await dialog.getByLabel('Signal names (comma-separated)', {exact:true}).fill('L.sense')
+  const maximum = dialog.getByLabel('Maximum digital events', {exact:true})
+  for (const invalid of ['0', '1.5', '1000001']) {
+    await maximum.fill(invalid)
+    await expect(runSavedCircuit(page)).toBeDisabled()
+  }
+  await maximum.fill('100')
+  const vectors = [
+    {time_ns:20,inputs:{'SW1.q':0}}, {time_ns:40,inputs:{'SW2.q':1}},
+    {time_ns:60,inputs:{'SW1.q':1}}, {time_ns:80,inputs:{'SW2.q':0}},
+  ]
+  await dialog.getByLabel('Test vectors (JSON)', {exact:true}).fill(JSON.stringify(vectors))
+  await expect(dialog.getByText('Capture trigger is unavailable for Virtual Digital.', {exact:true})).toBeVisible()
+  let captureCreate!:(value:{record:ExperimentRecord})=>void,rejectCreate!:(reason:unknown)=>void,createPosts=0
+  const actualCreate=new Promise<{record:ExperimentRecord}>((resolve,reject)=>{captureCreate=resolve;rejectCreate=reject})
   await page.route(url=>url.pathname===experimentCreatePath,async route=>{
    if(route.request().method()!=='POST'){await route.continue();return}
    try{
@@ -99,30 +166,44 @@ test('a student submits typed pre-run vectors to the real virtual AND circuit an
     // Read the real committed server response before the page can navigate.
     // A page Response body can disappear from Chromium after navigation.
     const response=await route.fetch({maxRetries:0,timeout:10_000});expect(response.status()).toBe(201)
-    const submitted=parseStructural('ExperimentCreate',route.request().postDataJSON()),record=parseStructural('ExperimentRecord',await response.json())
-    captureCreate({submitted,record})
+    const submitted=route.request().postDataJSON()
+    expectSavedRevision(submitted,circuit)
+    expect(submitted.assignment_id).toBe(id)
+    expect(submitted.capture_config).toEqual({signals:['L.sense'],duration_ns:100,max_events:100})
+    expect(submitted.test_vectors).toEqual(vectors)
+    expect(submitted).not.toHaveProperty('generator_config')
+    expect(submitted).not.toHaveProperty('clock_config')
+    const record=parseStructural('ExperimentRecord',await response.json())
+    captureCreate({record})
     await route.fulfill({response})
    }catch(error){rejectCreate(error);throw error}
   })
-  await selectRun(page);await page.getByRole('toolbar',{name:'Execution controls',exact:true}).getByRole('button',{name:'Run',exact:true}).click();const {submitted,record}=await actualCreate;expect(submitted.capture_config).toEqual({signals:['y'],duration_ns:40,max_events:100});expect(submitted.test_vectors).toEqual([{time_ns:20,inputs:{x:1}}]);expect(submitted).not.toHaveProperty('generator_config');expect(submitted).not.toHaveProperty('clock_config');expect(record.assignment_id).toBe(id);expect(createPosts).toBe(1)
+  await runSavedCircuit(page).click()
+  const {record}=await actualCreate
+  expect(record.assignment_id).toBe(id)
+  expect(createPosts).toBe(1)
+  await expect(dialog).toBeHidden()
   await expect.poll(async()=> (await(await context.request.get(`/api/experiments/${record.experiment_id}`)).json()).state,{timeout:30_000}).toBe('COMPLETE')
   const result=parseStructural('ExperimentRecord',await(await context.request.get(`/api/experiments/${record.experiment_id}`)).json());expect(result.capture?.available).toBe(true);expect(result.functional_verification?.status).toBe('PASS');expect(result.functional_verification).not.toHaveProperty('expected_signals')
   const metadata=result.capture
   if(!metadata?.payload_ref)throw new Error('The experiment has no readable NCAP payload')
-  const response=await context.request.get(metadata.payload_ref)
+  const response=await context.request.get(metadata.payload_ref, {
+    headers: {Accept:'application/vnd.cirnet.capture; version=1'},
+  })
   expect(response.status()).toBe(200)
   const bytes=await response.body()
   const captureSha256=createHash('sha256').update(bytes).digest('hex')
   expect(captureSha256).toBe(metadata.sha256)
   const decoded=decodeDigitalCapture(Uint8Array.from(bytes).buffer,metadata)
   expect(decoded.samples).toEqual([
-   {signal:'y',time_ns:0,value:'X'},
-   {signal:'y',time_ns:8,value:0},
-   {signal:'y',time_ns:28,value:1},
+   {signal:'L.sense',time_ns:0,value:'X'},
+   {signal:'L.sense',time_ns:6,value:0},
+   {signal:'L.sense',time_ns:66,value:1},
+   {signal:'L.sense',time_ns:86,value:0},
   ])
   await history(page);await historyPanel(page).getByRole('button',{name:'Refresh execution history',exact:true}).click();await historyPanel(page).getByRole('button',{name:`Read experiment ${record.experiment_id}`,exact:true}).click();await expect(page).toHaveURL(new RegExp(`/experiments/${record.experiment_id}$`));await expect(historyPanel(page).getByLabel('Evidence access',{exact:true})).toContainText('Read-only history')
-  await historyPanel(page).getByRole('button',{name:'Open selected capture',exact:true}).click();await expect(page.getByRole('img',{name:'Observed digital event traces',exact:true})).toBeVisible();await expect(page.locator('path.observed-trace[data-signal="y"]')).toHaveAttribute('d',/V8/)
-  await expect(canvas).toHaveAttribute('data-w6-canvas','history-preserved');await expect(page.locator('.project-title')).toContainText('AND working circuit')
+  await historyPanel(page).getByRole('button',{name:'Open selected capture',exact:true}).click();await expect(page.getByRole('img',{name:'Observed digital event traces',exact:true})).toBeVisible();await expect(page.locator('path.observed-trace[data-signal="L.sense"]')).toHaveAttribute('d',/V/)
+  await expect(canvas).toHaveAttribute('data-w6-canvas','history-preserved')
   page.on('request',request=>{if(request.method()==='POST'&&new URL(request.url()).pathname===experimentCreatePath)creates++;if(request.method()==='POST'&&/\/run$/.test(new URL(request.url()).pathname))runs++})
   const beforeReconnect=serverHellos
   expect(beforeReconnect).toBeGreaterThan(0)
@@ -141,44 +222,81 @@ test('a student submits typed pre-run vectors to the real virtual AND circuit an
   await page.screenshot({path:screenshot})
   console.log(JSON.stringify({experimentId:record.experiment_id,captureId:metadata.capture_id,captureSha256,
    sampleCount:decoded.sample_count,samples:decoded.samples,state:result.state,replayedCreate:creates,replayedRun:runs,
-   utc:new Date().toISOString(),webSocketFrames,reconnected:true,requests,circuit:graph(),vectors:submitted.test_vectors}))
+   utc:new Date().toISOString(),webSocketFrames,reconnected:true,requests,circuit,vectors}))
  }finally{await setup.context.close()}
 })
 
 test('Stop during a real committed Create with a lost acknowledgement resolves identity and never sends Run',async({page,context})=>{
  test.setTimeout(90_000)
- await page.goto('/');await expectEventConnection(page);await importGraph(page)
- let committed!:(value:ExperimentRecord)=>void,release!:()=>void;const actualCreate=new Promise<ExperimentRecord>(resolve=>committed=resolve),allowLoss=new Promise<void>(resolve=>release=resolve)
- let creates=0,runs=0,stops=0
- page.on('request',request=>{if(request.method()!=='POST')return;const path=new URL(request.url()).pathname;if(path===experimentCreatePath)creates++;if(/\/run$/.test(path))runs++;if(/\/stop$/.test(path))stops++})
- await page.route(url=>url.pathname===experimentCreatePath,async route=>{if(route.request().method()!=='POST'){await route.continue();return}const response=await route.fetch();expect(response.status()).toBe(201);committed(parseStructural('ExperimentRecord',await response.json()));await allowLoss;await route.abort('connectionreset')})
- await selectRun(page);await page.getByRole('toolbar',{name:'Execution controls',exact:true}).getByRole('button',{name:'Run',exact:true}).click();const record=await actualCreate
- expect((await context.request.get(`/api/experiments/${record.experiment_id}`)).status()).toBe(200)
- await selectRun(page);await page.getByRole('toolbar',{name:'Execution controls',exact:true}).getByRole('button',{name:'Stop',exact:true}).click();release()
- await expect.poll(async()=> (await(await context.request.get(`/api/experiments/${record.experiment_id}`)).json()).state,{timeout:30_000}).toBe('COMPLETE')
- await history(page);await historyPanel(page).getByRole('button',{name:'Refresh execution history',exact:true}).click();await expect(historyPanel(page).getByRole('button',{name:`Read experiment ${record.experiment_id}`,exact:true})).toBeVisible()
- expect(creates).toBe(1);expect(stops).toBe(1);expect(runs).toBe(0)
+ test.skip(!nativeProjection, 'Requires the selected native CircuitGraph 1.3 fixture')
+ await login(page,{username:'e2e_admin',password:process.env.CIRNET_E2E_ADMIN_PASSWORD!})
+ const circuit=await saveNativeCircuit(page,nativeProjection!)
+ let committed!:(value:ExperimentRecord)=>void,release!:()=>void
+ const actualCreate=new Promise<ExperimentRecord>(resolve=>committed=resolve)
+ const allowLoss=new Promise<void>(resolve=>release=resolve)
+ const creates:string[]=[],runs:string[]=[],stops:string[]=[]
+ page.on('request',request=>{
+  if(request.method()!=='POST')return
+  const path=new URL(request.url()).pathname
+  if(path===experimentCreatePath)creates.push(path)
+  if(/\/run$/.test(path))runs.push(path)
+  if(/\/stop$/.test(path))stops.push(path)
+ })
+ await page.route(url=>url.pathname===experimentCreatePath,async route=>{
+  if(route.request().method()!=='POST')return route.continue()
+  expectSavedRevision(route.request().postDataJSON(),circuit)
+  const response=await route.fetch({maxRetries:0})
+  expect(response.status()).toBe(201)
+  committed(parseStructural('ExperimentRecord',await response.json()))
+  await allowLoss
+  await route.abort('connectionreset')
+ })
+ try{
+  await runSavedCircuit(page).click()
+  const record=await actualCreate
+  const experimentPath=`/api/experiments/${record.experiment_id}`
+  expect((await context.request.get(experimentPath)).status()).toBe(200)
+  await virtualDialog(page).getByRole('button',{name:'Stop',exact:true}).click()
+  release()
+  await expect.poll(async()=> (await(await context.request.get(experimentPath)).json()).state,{timeout:30_000}).toBe('COMPLETE')
+  await virtualDialog(page).getByRole('button',{name:'Close',exact:true}).click()
+  await history(page)
+  await historyPanel(page).getByRole('button',{name:'Refresh execution history',exact:true}).click()
+  await expect(historyPanel(page).getByRole('button',{name:`Read experiment ${record.experiment_id}`,exact:true})).toBeVisible()
+  expect(creates).toEqual([experimentCreatePath])
+  expect(stops).toEqual([experimentPath + '/stop'])
+  expect(runs).toEqual([])
+ }finally{release()}
 })
 
 test('hard reload after a committed Create observes its durable key without replaying Run or restoring control',async({page,context})=>{
  test.setTimeout(90_000)
- await page.goto('/');await expectEventConnection(page);await importGraph(page)
- let committed!:(value:ExperimentRecord)=>void,release!:()=>void,creates=0,runs=0,operationReads=0
- const actualCreate=new Promise<ExperimentRecord>(resolve=>committed=resolve),lostResponse=new Promise<void>(resolve=>release=resolve)
- page.on('request',request=>{const path=new URL(request.url()).pathname;if(request.method()==='POST'&&path===experimentCreatePath)creates++;if(request.method()==='POST'&&/\/run$/.test(path))runs++;if(request.method()==='GET'&&path.startsWith('/api/operations/'))operationReads++})
+ test.skip(!nativeProjection, 'Requires the selected native CircuitGraph 1.3 fixture')
+ await login(page,{username:'e2e_admin',password:process.env.CIRNET_E2E_ADMIN_PASSWORD!})
+ const circuit=await saveNativeCircuit(page,nativeProjection!)
+ let committed!:(value:{record:ExperimentRecord;key:string})=>void,release!:()=>void,creates=0,runs=0
+ const operationReads:string[]=[]
+ const actualCreate=new Promise<{record:ExperimentRecord;key:string}>(resolve=>committed=resolve),lostResponse=new Promise<void>(resolve=>release=resolve)
+ page.on('request',request=>{const path=new URL(request.url()).pathname;if(request.method()==='POST'&&path===experimentCreatePath)creates++;if(request.method()==='POST'&&/\/run$/.test(path))runs++;if(request.method()==='GET'&&path.startsWith('/api/operations/'))operationReads.push(path)})
  await page.route(url=>url.pathname===experimentCreatePath,async route=>{
   if(route.request().method()!=='POST'){await route.continue();return}
+  expectSavedRevision(route.request().postDataJSON(),circuit)
+  const key=await route.request().headerValue('Idempotency-Key')
+  expect(key).toBeTruthy()
   const response=await route.fetch({maxRetries:0});expect(response.status()).toBe(201)
-  committed(parseStructural('ExperimentRecord',await response.json()))
+  committed({record:parseStructural('ExperimentRecord',await response.json()),key:key!})
   await lostResponse
   try{await route.abort('connectionreset')}catch{/* The navigation may already have cancelled the lost response. */}
  })
- await selectRun(page);await page.getByRole('toolbar',{name:'Execution controls',exact:true}).getByRole('button',{name:'Run',exact:true}).click()
- const record=await actualCreate
- const tracked=await page.evaluate(()=>JSON.parse(localStorage.getItem('cirnet.pending-observations.v1')??'[]') as {key:string;kind:string}[])
- expect(tracked.some(row=>row.kind==='create')).toBe(true)
- await page.reload();release();await expectEventConnection(page)
- await expect.poll(()=>operationReads).toBeGreaterThan(0)
+ await runSavedCircuit(page).click()
+ const {record,key}=await actualCreate
+ try{
+  const tracked=await page.evaluate(()=>JSON.parse(localStorage.getItem('cirnet.pending-observations.v1')??'[]') as {key:string;kind:string}[])
+  expect(tracked).toContainEqual(expect.objectContaining({key,kind:'create'}))
+  await page.reload()
+ }finally{release()}
+ await expectEventConnection(page)
+ await expect.poll(()=>operationReads).toContain(`/api/operations/${key}`)
  await expect.poll(()=>page.evaluate(()=>JSON.parse(localStorage.getItem('cirnet.pending-observations.v1')??'[]').length)).toBe(0)
  await history(page);await expect(historyPanel(page).getByRole('region',{name:'Current owned execution',exact:true})).toContainText(record.experiment_id)
  await expect(historyPanel(page).getByLabel('Evidence access',{exact:true})).toContainText('only by an acknowledged Run in this tab')

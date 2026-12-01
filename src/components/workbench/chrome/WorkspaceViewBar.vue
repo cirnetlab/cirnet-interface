@@ -8,6 +8,7 @@ import { editingTools, focusWorkbenchCanvas, focusWorkbenchEditor, tabIndexForKe
 
 const workspace = useWorkspaceStore()
 const ui = useUiStore()
+const emit = defineEmits<{ nativeProject: [] }>()
 function activate(editor: WorkspaceEditor) {
   ui.selectEditor(editor)
   void nextTick(() => focusWorkbenchEditor(editor))
@@ -50,5 +51,8 @@ function viewKey(event: KeyboardEvent, editor: WorkspaceEditor) {
       <button type="button" aria-label="Reset Schematic Zoom" title="Reset Schematic Zoom" @click="ui.setSchematicZoom(100)"><WorkbenchIcon name="reset" /></button>
       <span>Read-only graph view</span>
     </div>
+    <button type="button" @click="emit('nativeProject')">
+      <WorkbenchIcon name="open" /> Native project
+    </button>
   </div>
 </template>

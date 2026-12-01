@@ -1,5 +1,5 @@
 import { Box3, Group, Mesh, Vector3, type BufferGeometry } from 'three'
-import { getPartForModule, MM_TO_WORLD } from '../../data/partCatalog'
+import { getPartForModule, MM_TO_WORLD, type PartDefinition } from '../../data/partCatalog'
 import { isFlexibleMount } from '../../electrical/mounting/flexibleGeometry'
 import { boardContactMechanics, insertionContinuation } from '../../geometry/breadboard/BreadboardMechanicalProfile'
 import type { CircuitModule } from '../../types/circuit'
@@ -15,19 +15,28 @@ export function updateMountedPackageInsertion(group: Group, module: CircuitModul
   if(!mount&&!signatures.has(group))return
   const board = mount ? modules.find(item => item.id === mount.boardId) : null
   if (mount&&!board) throw Error('Mounted insertion requires its board.')
+  updateRigidPackageInsertion(group, part, board?.type, mount?.contacts)
+}
+
+export function updateRigidPackageInsertion(
+  group: Group, part: PartDefinition, boardType?: string, contacts?: readonly { pinId: string; contactId: string }[],
+): void {
+  if (!part.package.boardInsertion) return
   const section=part.package.shape!.leadSection
   const radius=(section.kind==='round'?section.widthMm:Math.hypot(section.widthMm,section.thicknessMm))*MM_TO_WORLD/2
-  const continuations=mount?.contacts.map(binding=>({pinId:binding.pinId,...insertionContinuation(board!.type,binding.contactId,radius)}))??[]
-  const signature = JSON.stringify([part.id,part.revision,part.package.id,part.package.revision,board?.type??null,section,continuations.map(item=>[item.pinId,item.length])])
+  const continuations = boardType ? contacts?.map(binding => ({
+    pinId: binding.pinId, ...insertionContinuation(boardType, binding.contactId, radius),
+  })) ?? [] : []
+  const signature = JSON.stringify([part.id,part.revision,part.package.id,part.package.revision,boardType??null,section,continuations.map(item=>[item.pinId,item.length])])
   if (signatures.get(group) === signature) return
   const replacements: { mesh: Mesh<BufferGeometry>; geometry: BufferGeometry }[] = []
   try {
     for (const pin of part.package.pins) {
       const continuation = continuations.find(item=>item.pinId===pin.id)
-      if(mount){
-        const binding=mount.contacts.find(item=>item.pinId===pin.id)
+      if(boardType){
+        const binding=contacts?.find(item=>item.pinId===pin.id)
         if(!binding||!continuation)throw Error('Unknown mounted pin.')
-        const mechanics = boardContactMechanics(board!.type, binding.contactId)
+        const mechanics = boardContactMechanics(boardType, binding.contactId)
         if (mechanics.profile.id !== part.package.boardInsertion.mechanicalProfileId) throw Error('Unsupported board insertion profile.')
       }
       const lead = group.getObjectByName(`package-lead-${pin.id}`)

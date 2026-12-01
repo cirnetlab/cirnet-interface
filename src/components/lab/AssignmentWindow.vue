@@ -2,12 +2,19 @@
 import {computed,ref,watch} from 'vue'
 import {useAssignmentStore} from '../../stores/documents/assignments'
 import {useExperimentStore} from '../../stores/lab/experiment'
-import {useCircuitStore} from '../../stores/documents/circuit'
+import {useNativeWorkbench} from '../../composables/workbench/useNativeWorkbench'
+import {prepareContracts} from '../../contracts/structural'
 import type {LabEndpoint} from '@cirnet/contracts/dto'
 import type {AssignmentDefinition} from '../../types/assignment'
 import {copyReferenceDesign,parseBitAssignments} from '../../application/assignments/authoring'
 import {parseDocumentJson} from '../../domain/document/json'
-const author=useAssignmentStore(),experiment=useExperimentStore(),circuit=useCircuitStore()
+const author=useAssignmentStore(),experiment=useExperimentStore()
+const {referenceAvailable,projectReference}=useNativeWorkbench()
+const referencePending=ref(false), contractsAvailable=ref(false)
+void prepareContracts(['AssignmentDefinitionV3','CircuitGraphV13']).then(
+  ()=>{contractsAvailable.value=true},
+  ()=>{formError.value='The canonical Assignment contracts could not be loaded.'},
+)
 const formError=ref(''),feedback=ref<'observed_only'|'detailed'>('observed_only')
 const assignmentIdText=ref<string|null>(null)
 const definitionJson=computed({get:()=>author.definitionText,set:text=>{author.setDefinitionText(text)}}),jsonDirty=computed(()=>author.unappliedDefinition)
@@ -19,6 +26,19 @@ const roles:LabEndpoint['role'][]=['INPUT_SOURCE','OUTPUT_SENSE','CLOCK','VCC','
 function resetPrivateFields(){endpointId.value='';endpointRole.value='INPUT_SOURCE';endpointBinding.value='design_port';endpointTarget.value='';endpointChannel.value='';endpointRequired.value=true;truthInputs.value='';truthOutputs.value='';signalName.value='';signalTime.value='0';signalValue.value='0'}
 function attempt(action:()=>unknown){try{action();formError.value=''}catch(error){formError.value=error instanceof Error?error.message:'The assignment is invalid.'}}
 function update(value:AssignmentDefinition){author.editDefinition(value)}
+async function attachReference(){
+ const draft=author.draft,generation=author.generation
+ if(!draft||referencePending.value)return
+ referencePending.value=true
+ try{
+  const graph=await projectReference()
+  if(author.draft!==draft||author.generation!==generation)return
+  update(copyReferenceDesign(draft,graph))
+  formError.value=''
+ }catch(error){
+  if(author.draft===draft&&author.generation===generation)formError.value=error instanceof Error?error.message:'Cannot read the native schematic.'
+ }finally{referencePending.value=false}
+}
 function field<K extends keyof AssignmentDefinition>(key:K,value:AssignmentDefinition[K]){if(author.draft)attempt(()=>update({...author.draft!,[key]:value}))}
 function assignmentIdChange(event:Event){field('assignment_id',(event.target as HTMLInputElement).value);assignmentIdText.value=null}
 function integer(text:string){const value=parseDocumentJson(text);if(typeof value!=='number'||!Number.isSafeInteger(value)||value<0)throw new Error('Enter a nonnegative integer without rounding.');return value}
@@ -51,7 +71,7 @@ watch([()=>author.principalId,()=>author.role,()=>author.draft?.assignment_id,()
   <p v-if="!author.canAuthor&&author.error" role="alert">{{author.error}}</p>
   <section v-if="author.canAuthor" aria-label="Instructor assignment authoring">
    <h3>Assignment authoring</h3><p>Drafts and reference answers are private. Publishing selects a saved revision for students.</p>
-   <div class="actions"><button aria-label="New assignment draft" :disabled="author.pending" @click="newDraft">New draft</button><button aria-label="Refresh assignment drafts" :disabled="author.loading" @click="author.loadDocuments()">Refresh drafts</button></div>
+   <div class="actions"><button aria-label="New assignment draft" :disabled="author.pending||!contractsAvailable" @click="newDraft">New draft</button><button aria-label="Refresh assignment drafts" :disabled="author.loading" @click="author.loadDocuments()">Refresh drafts</button></div>
    <p v-if="author.loading">Loading drafts…</p><ul><li v-for="document in author.documents" :key="document.assignment_id"><button :aria-label="`Edit assignment ${document.title}`" @click="openDraft(document.assignment_id)">{{document.title}} · r{{document.revision}} · {{document.published?'published r'+document.published_revision:'unpublished'}}</button></li></ul><button v-if="author.nextCursor" :disabled="author.loading" @click="author.loadDocuments(true)">More drafts</button>
    <p v-if="author.error||formError" role="alert">{{formError||author.error}}</p>
    <div v-if="author.requestedAssignmentId||confirmation" class="confirmation" aria-label="Replace assignment draft"><p>Replace the local assignment draft? Unsaved changes will be discarded.</p><button aria-label="Replace assignment draft" @click="author.requestedAssignmentId ? replaceRequested() : confirm()">Replace draft</button><button aria-label="Keep assignment changes" @click="author.requestedAssignmentId=null;confirmation=null">Keep changes</button></div>
@@ -72,7 +92,7 @@ watch([()=>author.principalId,()=>author.role,()=>author.draft?.assignment_id,()
      <ul><li v-for="(signal,index) in author.draft.expected_behavior?.expected_signals" :key="index">{{signal.signal}} @ {{signal.time_ns}} ns = {{signal.value}}<button :aria-label="`Remove expected signal ${index+1}`" @click="removeSignal(index)">Remove</button></li></ul>
      <label>Signal<input aria-label="Expected signal name" :value="signalName" @input="signalName=($event.target as HTMLInputElement).value" /></label><label>Time (ns)<input aria-label="Expected signal time" inputmode="numeric" :value="signalTime" @input="signalTime=($event.target as HTMLInputElement).value" /></label><label>Value<select aria-label="Expected signal value" :value="signalValue" @change="signalValue=($event.target as HTMLSelectElement).value as '0'|'1'"><option>0</option><option>1</option></select></label><button aria-label="Add expected signal" @click="addSignal">Add expected signal</button>
     </fieldset>
-    <fieldset><legend>Reference circuit (private)</legend><p>{{author.draft.reference_design_graph?'A saved reference snapshot is attached.':'No reference snapshot attached.'}}</p><button aria-label="Use current circuit as reference" :disabled="!circuit.graph" @click="attempt(()=>update(copyReferenceDesign(author.draft!,circuit.graph!)))">Use current circuit as reference</button></fieldset>
+    <fieldset><legend>Reference circuit (private)</legend><p>{{author.draft.reference_design_graph?'A saved reference snapshot is attached.':'No reference snapshot attached.'}}</p><button aria-label="Use current circuit as reference" :disabled="!referenceAvailable||referencePending" @click="attachReference">Use current circuit as reference</button></fieldset>
     <details><summary>Advanced public assignment definition</summary><p>Edit topology, component sets, instructor profiles and other contract fields. Apply JSON before saving.</p><textarea aria-label="Assignment definition JSON" rows="14" :value="definitionJson" @input="definitionJson=($event.target as HTMLTextAreaElement).value" /><button aria-label="Apply assignment JSON" @click="applyJson">Apply JSON to draft</button></details>
     <div class="actions"><button aria-label="Save assignment draft" :disabled="author.pending||jsonDirty" @click="author.saveDraft()">Save draft</button><button aria-label="Fork assignment draft" :disabled="author.pending||jsonDirty" @click="forkDraft">Fork draft</button><button aria-label="Reload assignment draft" :disabled="!author.binding||author.pending" @click="confirmation='reload'">Reload saved draft</button></div>
     <p v-if="author.phase==='conflict'" class="confirmation">The server revision changed. Your local draft is preserved. Keep editing, fork it, or explicitly reload the saved draft.<button aria-label="Keep conflicting assignment changes" @click="author.error=null;author.phase='dirty'">Keep changes</button></p>
