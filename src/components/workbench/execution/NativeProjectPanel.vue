@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from 'vue'
+import type { CircuitGraphV13 } from '@cirnet/contracts/dto'
 import { parseDocumentJson } from '../../../domain/document/json'
 import { nativeProjectRequest } from '../../../services/api/nativeProject'
 import { ApiError } from '../../../services/api/client'
 import NativeSchematicEditor from './NativeSchematicEditor.vue'
 import NativeAssemblyEditor from './NativeAssemblyEditor.vue'
 import NativeMemoryEditor from './NativeMemoryEditor.vue'
-import type { DesignEdit, NativeAssembly, NativeSchematic } from './nativeDesign'
+import NativeAssemblyWiring from './NativeAssemblyWiring.vue'
+import type { DesignEdit, NativeAssembly, NativePhysicalEndpoint, NativeSchematic } from './nativeDesign'
 
 interface Summary {
   project_id: string
@@ -29,6 +31,7 @@ const project = ref<Summary>(), current = ref<NativeDocument>(), documentId = re
 const contents = ref(''), registration = ref(''), assembly = ref('')
 const busy = ref(false), error = ref(''), status = ref('')
 const undo = ref<string[]>([]), redo = ref<string[]>([])
+const wiring = ref<CircuitGraphV13>()
 const dirty = computed(() => !!current.value && current.value.contents !== contents.value)
 const schematic = computed(() => project.value?.documents.some(document => document.id === documentId.value && document.kind === 'schematic'))
 const controller = new AbortController()
@@ -58,6 +61,7 @@ async function perform(action: () => Promise<void>) {
 function closeProject() {
   project.value = undefined
   current.value = undefined
+  wiring.value = undefined
   documentId.value = ''
   contents.value = ''
   registration.value = ''
@@ -74,9 +78,35 @@ function openProject(create: boolean) {
   })
 }
 function showDocument(id: string, opened: NativeDocument) {
+  wiring.value = undefined
   documentId.value = id
   current.value = opened
   contents.value = opened.contents
+}
+function readWiring(schematic: string) {
+  const selected = current.value, id = documentId.value
+  if (!selected || busy.value || dirty.value) return
+  void perform(async () => {
+    const result = await call<{ graph: string }>({
+      action: 'project', schematic, assembly: id, manifest_revision: selected.manifest_revision,
+    })
+    wiring.value = parseDocumentJson(result.graph, 'structural') as CircuitGraphV13
+  })
+}
+function addPhysicalLink(schematic: string, start: NativePhysicalEndpoint, end: NativePhysicalEndpoint) {
+  const selected = current.value, id = documentId.value
+  if (!selected || busy.value || dirty.value) return
+  void perform(async () => {
+    const result = await call<{ project: Summary; document: NativeDocument }>({
+      action: 'add_physical_link', id, schematic, basis: basis(selected), link: { id: 'link-' + crypto.randomUUID(), start, end },
+    })
+    project.value = result.project
+    showDocument(id, result.document)
+    undo.value = [...undo.value.slice(-7), selected.contents]
+    redo.value = []
+    emit('designChanged')
+    status.value = 'Native assembly link saved.'
+  })
 }
 async function readDocument(id: string) {
   showDocument(id, await call<NativeDocument>({ action: 'read', id }))
@@ -221,6 +251,9 @@ function packageAction(action: 'export_package' | 'verify_package' | 'restore_pa
             :design="current.design" :disabled="dirty || busy" @edit="editDesign" />
           <NativeAssemblyEditor v-else-if="current.design?.kind === 'assembly'" :key="documentId"
             :design="current.design" :disabled="dirty || busy" @edit="editDesign" />
+          <NativeAssemblyWiring v-if="current.design?.kind === 'assembly'" :key="'wiring:' + documentId"
+            :schematics="project.documents.filter(item => item.kind === 'schematic')" :disabled="dirty || busy"
+            :graph="wiring" @read="readWiring" @add="addPhysicalLink" />
           <NativeMemoryEditor v-if="current.design?.kind === 'schematic' && current.design.memory_instances"
             :key="'memory:' + documentId" :design="current.design" :disabled="dirty || busy" @edit="editDesign" />
           <template v-if="current.design">

@@ -11,10 +11,12 @@ use axum::{
     routing::post,
 };
 use cirnet_contracts_format_projection::{
-    ImportBindings, ProjectionInput, ProjectionResource, plan_schematic_import, project,
+    ImportBindings, ProjectedGraph, ProjectionInput, ProjectionResource, plan_schematic_import,
+    project,
 };
+use cirnet_contracts_native::circuit_graph::PhysicalLink;
 use cirnet_project_manager::{
-    Command, ProjectSession, ReadContext, Registration,
+    Command, ProjectSession, ProjectionContext, ReadContext, Registration,
     format::{
         CodecRegistry, Digest, DocumentEntry, Limits, Manifest, engineering::EngineeringDocument,
         package::Compression,
@@ -66,6 +68,12 @@ enum Request {
         id: String,
         basis: EditBasis,
         edit: DesignEdit,
+    },
+    AddPhysicalLink {
+        id: String,
+        schematic: String,
+        basis: EditBasis,
+        link: PhysicalLink,
     },
     Project {
         schematic: String,
@@ -205,6 +213,46 @@ fn save_document(
     Ok(())
 }
 
+fn project_snapshot(
+    context: &ProjectionContext<'_>,
+    schematic: &str,
+    assembly: Option<&str>,
+    replacement: Option<(&str, &[u8], &Digest)>,
+) -> Result<ProjectedGraph, Failure> {
+    let resources = context
+        .resource_revisions()
+        .map(|(id, revision)| {
+            if let Some((selected, data, digest)) = replacement
+                && id == selected
+            {
+                ProjectionResource {
+                    id,
+                    revision: digest,
+                    document: Some(data),
+                }
+            } else {
+                ProjectionResource {
+                    id,
+                    revision,
+                    document: context
+                        .document(id)
+                        .map(|snapshot| snapshot.bytes.as_slice()),
+                }
+            }
+        })
+        .collect::<Vec<_>>();
+    project(ProjectionInput {
+        manifest: context.manifest(),
+        manifest_revision: context.read_context().manifest_revision(),
+        circuit_id: schematic,
+        schematic,
+        assembly,
+        resources: &resources,
+        limits: context.limits(),
+    })
+    .map_err(validation)
+}
+
 fn native_command(bridge: &Bridge, request: Request) -> Outcome {
     let limits = Limits::default();
     if let Request::Create { project_id, name } = request {
@@ -286,6 +334,43 @@ fn native_command(bridge: &Bridge, request: Request) -> Outcome {
             save_document(&mut session, id.clone(), bytes, &basis, &codecs)?;
             Ok(json!({"project": summary(&session), "document": read_document(&session, &id)?}))
         }
+        Request::AddPhysicalLink {
+            id,
+            schematic,
+            basis: expected,
+            link,
+        } => {
+            let basis = current_resources(&session).map_err(validation)?;
+            expected.check(&id, &basis)?;
+            let bytes = {
+                let context = session
+                    .read_projection_context(&[&schematic, &id], PROJECT_BYTES as u64)
+                    .map_err(validation)?;
+                let (entry, original) = context
+                    .engineering_documents()
+                    .find(|(entry, _)| entry.id == id)
+                    .ok_or_else(|| validation("Assembly unavailable."))?;
+                if original.revision != expected.document_revision {
+                    return Err(outdated());
+                }
+                let (mut design, extensions) =
+                    EngineeringDocument::decode(entry, &original.bytes, &limits)
+                        .map_err(validation)?;
+                design::add_physical_link(&mut design, link).map_err(validation)?;
+                let bytes = design
+                    .encode(entry, extensions, &limits)
+                    .map_err(validation)?;
+                project_snapshot(
+                    &context,
+                    &schematic,
+                    Some(&id),
+                    Some((&id, &bytes, &Digest::of(&bytes))),
+                )?;
+                bytes
+            };
+            save_document(&mut session, id.clone(), bytes, &basis, &codecs)?;
+            Ok(json!({"project": summary(&session), "document": read_document(&session, &id)?}))
+        }
         Request::Project {
             schematic,
             assembly,
@@ -306,26 +391,7 @@ fn native_command(bridge: &Bridge, request: Request) -> Outcome {
             {
                 return Err(outdated());
             }
-            let resources = context
-                .resource_revisions()
-                .map(|(id, revision)| ProjectionResource {
-                    id,
-                    revision,
-                    document: context
-                        .document(id)
-                        .map(|snapshot| snapshot.bytes.as_slice()),
-                })
-                .collect::<Vec<_>>();
-            let projected = project(ProjectionInput {
-                manifest: context.manifest(),
-                manifest_revision: context.read_context().manifest_revision(),
-                circuit_id: &schematic,
-                schematic: &schematic,
-                assembly: assembly.as_deref(),
-                resources: &resources,
-                limits: context.limits(),
-            })
-            .map_err(validation)?;
+            let projected = project_snapshot(&context, &schematic, assembly.as_deref(), None)?;
             let bytes = projected.graph.to_bytes().map_err(validation)?;
             Ok(json!({ "graph": std::str::from_utf8(&bytes).map_err(validation)? }))
         }

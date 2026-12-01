@@ -1,4 +1,5 @@
 import type { Experiment, ExperimentInput } from '../../types/experiment'
+import type { PhysicalPreviewResult } from '@cirnet/contracts/dto'
 import { parseExperiment } from './experiments'
 import { apiClient } from './client'
 import { callAvailableOperation, hasOperation } from './operations'
@@ -6,6 +7,7 @@ import { callAvailableOperation, hasOperation } from './operations'
 export const virtualDigitalAvailable = [
   'validateVirtualCircuit', 'listVirtualCircuits', 'createVirtualCircuit', 'createVirtualExperiment',
 ].every(hasOperation)
+export const virtualAssemblyPreviewAvailable = hasOperation('previewVirtualCircuit')
 
 interface CircuitSelection {
   documentId: string
@@ -20,6 +22,9 @@ function selection(summary: CircuitSummary): CircuitSelection {
 }
 
 export const virtualDigitalApi = {
+  async preview(graph: unknown, signal: AbortSignal): Promise<PhysicalPreviewResult> {
+    return await callAvailableOperation(apiClient, 'previewVirtualCircuit', { body: graph, signal }) as PhysicalPreviewResult
+  },
   async validate(graph: unknown, signal: AbortSignal): Promise<void> {
     const result = await callAvailableOperation(apiClient, 'validateVirtualCircuit', { body: graph, signal })
     const validation = result as { valid: boolean; message?: string }

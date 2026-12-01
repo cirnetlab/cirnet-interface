@@ -11,6 +11,7 @@
 ### Added
 
 - Edit inline 8-bit memory images in native schematics with revision fencing, Undo/Redo, MemoryImage import/export and CircuitGraph 1.3 projection.
+- Author assembly links from exact component ports and board contacts in the native project panel and preview the resulting projection through the selected Remote handoff.
 - Import canonical CircuitGraph projections and run a saved circuit revision from the Simulate ribbon when bundled with the Virtual Digital SDK profile.
 - Edit an operator-selected native project through the locked Project Manager, Format Core and Contracts Projection Adapter.
 

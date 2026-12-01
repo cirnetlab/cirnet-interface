@@ -16,6 +16,10 @@ export interface NativeAssembly {
   placements: { id: string; name: string; position: Position3; movable: boolean }[]
 }
 
+export type NativePhysicalEndpoint =
+  | { kind: 'port'; instance: string; port: string }
+  | { kind: 'contact'; board: string; contact: string }
+
 export type DesignEdit =
   | { kind: 'move_symbol'; instance: string; placement: string; delta_nm: [number, number] }
   | { kind: 'connect_points'; start: string; end: string; wire: string }

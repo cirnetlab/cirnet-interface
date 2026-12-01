@@ -1,8 +1,10 @@
+use cirnet_contracts_format_projection::ASSEMBLY_PHYSICAL_LINKS_EXTENSION;
+use cirnet_contracts_native::circuit_graph::PhysicalLink;
 use cirnet_project_manager::format::{
     DocumentEntry,
     engineering::{
         Assembly, AuthoredAssembly, AuthoredSchematic, EngineeringDocument, EngineeringSchema, Id,
-        MemoryInitialization, Net, Schematic, WireSegment,
+        MemoryInitialization, Net, Properties, Schematic, WireSegment,
     },
 };
 use serde::Deserialize;
@@ -10,6 +12,33 @@ use serde_json::{Value, json};
 use std::collections::HashSet;
 
 const MAX_MEMORY_BYTES: usize = 256;
+
+pub(crate) fn add_physical_link(
+    document: &mut EngineeringDocument,
+    link: PhysicalLink,
+) -> Result<(), String> {
+    let assembly = match document {
+        EngineeringDocument::Assembly(assembly) => assembly,
+        EngineeringDocument::AuthoredAssembly(authored) => &mut authored.assembly,
+        _ => return Err("Physical links require an assembly resource.".into()),
+    };
+    let mut values = assembly
+        .extensions
+        .as_ref()
+        .map(|properties| properties.values().clone())
+        .unwrap_or_default();
+    let mut links = values
+        .remove(ASSEMBLY_PHYSICAL_LINKS_EXTENSION)
+        .map(serde_json::from_value::<Vec<PhysicalLink>>)
+        .transpose()
+        .map_err(|error| error.to_string())?
+        .unwrap_or_default();
+    links.push(link);
+    let encoded = serde_json::to_value(links).map_err(|error| error.to_string())?;
+    values.insert(ASSEMBLY_PHYSICAL_LINKS_EXTENSION.into(), encoded);
+    assembly.extensions = Some(Properties::new(values).map_err(|error| error.to_string())?);
+    Ok(())
+}
 
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]

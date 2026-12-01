@@ -170,7 +170,6 @@ checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
 [[package]]
 name = "cirnet-contracts-format-projection"
 version = "0.3.0-dev.1"
-source = "git+https://github.com/cirnetlab/cirnet-contracts.git?rev=f4c51a718cf5b1185a38f20cbd55c9769f0cf110#f4c51a718cf5b1185a38f20cbd55c9769f0cf110"
 dependencies = [
  "cirnet-contracts-native",
  "cirnet-format-project",
@@ -181,7 +180,6 @@ dependencies = [
 [[package]]
 name = "cirnet-contracts-native"
 version = "0.3.0-dev.1"
-source = "git+https://github.com/cirnetlab/cirnet-contracts.git?rev=f4c51a718cf5b1185a38f20cbd55c9769f0cf110#f4c51a718cf5b1185a38f20cbd55c9769f0cf110"
 dependencies = [
  "jsonschema",
  "num-bigint",
@@ -216,6 +214,7 @@ version = "0.3.0-dev.1"
 dependencies = [
  "axum",
  "cirnet-contracts-format-projection",
+ "cirnet-contracts-native",
  "cirnet-project-manager",
  "rand",
  "serde",

@@ -8,7 +8,8 @@ publish = false
 [dependencies]
 axum = { version = "=0.8.9", features = ["json"] }
 cirnet-project-manager = { git = "https://github.com/cirnetlab/cirnet-project-manager.git", rev = "904c039d91e46b75c692a182a02f0cd4020817c4" }
-cirnet-contracts-format-projection = { git = "https://github.com/cirnetlab/cirnet-contracts.git", rev = "f4c51a718cf5b1185a38f20cbd55c9769f0cf110" }
+cirnet-contracts-format-projection = { path = "../../../cirnet-contracts/packages/format-projection", version = "=0.3.0-dev.1" }
+cirnet-contracts-native = { path = "../../../cirnet-contracts", version = "=0.3.0-dev.1" }
 rand = "=0.8.5"
 serde = { version = "=1.0.228", features = ["derive"] }
 serde_json = { version = "=1.0.145", features = ["arbitrary_precision"] }

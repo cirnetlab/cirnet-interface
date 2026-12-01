@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { MAX_CIRCUIT_FILE_BYTES } from '../../../domain/document/circuitFile'
 import { parseDocumentJson } from '../../../domain/document/json'
 import { errorMessage } from '../../../services/api/client'
-import { virtualDigitalApi } from '../../../services/api/virtualDigital'
+import { virtualAssemblyPreviewAvailable, virtualDigitalApi } from '../../../services/api/virtualDigital'
 import { useAuthStore } from '../../../stores/auth'
 import { useProjectStore } from '../../../stores/documents/projects'
 import { useExperimentStore } from '../../../stores/lab/experiment'
@@ -20,6 +20,7 @@ const nativeProject = ref<InstanceType<typeof NativeProjectPanel>>()
 const projectId = ref(''), documentId = ref(''), stationId = ref('')
 const name = ref(''), signals = ref(''), duration = ref(100), vectors = ref('')
 const file = ref<File>(), error = ref<string>(), busy = ref(false), cursor = ref<string | null>(null)
+const physicalPreview = ref<Awaited<ReturnType<typeof virtualDigitalApi.preview>>>()
 const records = ref<Awaited<ReturnType<typeof virtualDigitalApi.list>>['items']>([])
 const targets = computed(() => station.stations.filter(item => item.mode === 'simulation' && canStationExecute(item)))
 const target = computed(() => targets.value.find(item => item.station_id === stationId.value) ?? targets.value[0])
@@ -46,6 +47,7 @@ function close(force = false) {
   file.value = undefined
   nativeProjectOpen.value = false
   projection.value = undefined
+  physicalPreview.value = undefined
   name.value = ''
   signals.value = ''
   duration.value = 100
@@ -102,6 +104,17 @@ function useProjection(contents: string, id: string) {
   if (projectionInput.value) projectionInput.value.value = ''
   projection.value = contents
   name.value = id
+}
+
+watch(projection, () => { physicalPreview.value = undefined })
+async function previewAssembly() {
+  const bytes = projection.value
+  if (!bytes) return
+  await submit(async signal => {
+    const graph = parseDocumentJson(bytes, 'structural')
+    const preview = await virtualDigitalApi.preview(graph, signal)
+    if (!signal.aborted && bytes === projection.value) physicalPreview.value = preview
+  })
 }
 
 async function importProjection() {
@@ -166,6 +179,13 @@ async function run() {
       <label>Circuit name <input v-model="name" maxlength="128"></label>
       <button type="button" :disabled="(!file && !projection) || !name.trim()" @click="importProjection">Validate and save projection</button>
     </fieldset>
+    <button v-if="virtualAssemblyPreviewAvailable && projection" type="button" :disabled="busy" @click="previewAssembly">Preview projected circuit</button>
+    <section v-if="physicalPreview" aria-label="Simulation preview">
+      <ul>
+        <li v-for="(result, instance) in physicalPreview.device_states" :key="instance">{{ instance }} {{ result.state }}</li>
+      </ul>
+      <p v-for="diagnostic in physicalPreview.diagnostics" :key="diagnostic">{{ diagnostic }}</p>
+    </section>
     <label>
       Saved circuit revision
       <select v-model="documentId" :disabled="busy || !records.length">

@@ -87,6 +87,7 @@ test('runs a native AND projection and displays persisted digital evidence', asy
     await hex.fill('00 0F FF')
     await dialog.getByRole('button', { name: 'Apply hex bytes' }).click()
     await expect(dialog.getByRole('status')).toHaveText('Native memory image saved.')
+    const memoryBytes = await dialog.getByLabel('Native document contents', { exact: true }).inputValue()
     const memoryProjection = localResponse('project')
     await dialog.getByRole('button', { name: 'Generate CircuitGraph 1.3' }).click()
     const memoryGraph = JSON.parse((await (await memoryProjection).json()).graph)
@@ -150,6 +151,36 @@ test('runs a native AND projection and displays persisted digital evidence', asy
     expect(JSON.parse(assemblyBytes).payload.assembly.instances).toEqual([
       { ...free, transform: { ...free.transform, translation_mm: [1.125, 2, 3] } }, frame, child,
     ])
+    const memoryRevision = createHash('sha256').update(memoryBytes).digest('hex')
+    const placed = (id: string, instance: string) => ({
+      ...free, id, schematic: { document: { resource: 'memory-schematic', sha256: memoryRevision }, instance },
+    })
+    const electrical = {
+      ...assembly, id: 'electrical',
+      payload: { assembly: { name: 'Wired placement', instances: [placed('source', 'SW1'), placed('gate', 'G')] } },
+    }
+    await dialog.getByLabel('Document entries and contents (JSON)').fill(JSON.stringify([{
+      entry: { id: 'electrical', kind: 'assembly', schema_version: 'cirnet-assembly-1.1',
+        path: 'electrical.cir3d', links: [{ relationship: 'reference', target: 'memory-schematic' }] },
+      contents: JSON.stringify(electrical),
+    }]))
+    await dialog.getByRole('button', { name: 'Register documents' }).click()
+    await expect(dialog.getByRole('status')).toHaveText('Native documents registered.')
+    await dialog.getByLabel('Native document', { exact: true }).selectOption('electrical')
+    await dialog.getByText('Assembly wiring', { exact: true }).click()
+    await dialog.getByRole('combobox', { name: 'Wiring schematic' }).selectOption('memory-schematic')
+    await dialog.getByRole('button', { name: 'Read assembly endpoints' }).click()
+    await dialog.getByRole('combobox', { name: 'Wire start' }).selectOption({ label: 'source · q' })
+    await dialog.getByRole('combobox', { name: 'Wire end' }).selectOption({ label: 'gate · left' })
+    await dialog.getByRole('button', { name: 'Connect assembly endpoints' }).click()
+    await expect(dialog.getByRole('status')).toHaveText('Native assembly link saved.')
+    const wiredAssembly = await editor.inputValue()
+    expect(JSON.parse(wiredAssembly).payload.assembly.extensions['cirnet.physical-links.v1']).toEqual([
+      expect.objectContaining({
+        start: { kind: 'port', instance: 'source', port: 'q' },
+        end: { kind: 'port', instance: 'gate', port: 'left' },
+      }),
+    ])
     await dialog.getByRole('button', { name: 'Close native project' }).click()
     await dialog.getByLabel('Project helper token').fill(nativeToken)
     await dialog.getByRole('button', { name: 'Open native project' }).click()
@@ -159,6 +190,8 @@ test('runs a native AND projection and displays persisted digital evidence', asy
     await expect(hex).toHaveValue('00 0F FF')
     await dialog.getByLabel('Native document', { exact: true }).selectOption('assembly')
     await expect(editor).toHaveValue(assemblyBytes)
+    await dialog.getByLabel('Native document', { exact: true }).selectOption('electrical')
+    await expect(editor).toHaveValue(wiredAssembly)
     await dialog.getByLabel('Native document', { exact: true }).selectOption('schematic')
     await expect(editor).toHaveValue(wiredBytes)
     const projection = localResponse('project')
@@ -172,6 +205,16 @@ test('runs a native AND projection and displays persisted digital evidence', asy
     nativeSchematicSha256 = createHash('sha256').update(await editor.inputValue()).digest('hex')
     await dialog.getByRole('button', { name: 'Generate CircuitGraph 1.3' }).click()
     await expect(dialog.getByRole('status')).toHaveText('Projection ready for validation and saving.')
+    const previewButton = dialog.getByRole('button', { name: 'Preview projected circuit' })
+    if (await previewButton.isVisible()) {
+      const previewed = page.waitForResponse(response =>
+        new URL(response.url()).pathname === '/api/v3/circuits/physical-preview' && response.request().method() === 'POST')
+      await previewButton.click()
+      const response = await previewed
+      expect(response.ok()).toBe(true)
+      expect((await response.json()).provenance).toBe('simulation_preview')
+      await expect(dialog.getByRole('region', { name: 'Simulation preview' })).toBeVisible()
+    }
     await dialog.getByText('Native project package', { exact: true }).click()
     await dialog.getByRole('button', { name: 'Export .cirpkg' }).click()
     await expect(dialog.getByRole('status')).toContainText('Exported')
