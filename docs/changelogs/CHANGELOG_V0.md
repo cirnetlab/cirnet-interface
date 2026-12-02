@@ -4,6 +4,7 @@
 
 ## Unreleased
 
+- Align the allocator lockfile metadata with the canonical `cirnet-artifact-paths` command.
 - Attach the committed native project projection to Assignment 3.0. Select assignments when running saved Virtual Digital circuits.
 
 ### Fixed
