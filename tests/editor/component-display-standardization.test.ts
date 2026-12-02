@@ -1,12 +1,11 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createPinia, setActivePinia } from 'pinia'
-import { useWorkspaceStore } from '../../src/stores/workbench/workspace'
-import { useCircuitStore } from '../../src/stores/documents/circuit'
 import { useUiStore } from '../../src/stores/workbench/ui'
 import { ribbonGroups } from '../../src/data/ribbon'
 import { componentCatalog, getDefinition } from '../../src/data/editorCatalog'
-import { parseCircuitFile } from '../../src/services/files/circuitFile'
+import { nextTick } from 'vue'
+import type { NativeAssembly } from '../../src/components/workbench/execution/nativeDesign'
 import { loadSfc, mountSfc } from '../helpers/vueSfc'
 
 test('canonical editorCatalog and ribbon expose standardized display names', () => {
@@ -103,121 +102,28 @@ test('Structure picker renders Power Breadboard and Power Supply in ComponentRib
   }
 })
 
-test('Component Info of BREADBOARD_100 displays Power Breadboard', async () => {
-  const pinia = createPinia()
-  setActivePinia(pinia)
-  const circuit = useCircuitStore(), workspace = useWorkspaceStore(), ui = useUiStore()
-
-  circuit.createDraft()
-  const bbId = circuit.placeModule('BREADBOARD_100', { x: 0, y: 0, z: 0 })
-  workspace.selectModule(bbId)
-  ui.openWindow('component-info')
-
-  const componentInfoComponent = await loadSfc('components/editor/ComponentInfoWindow.vue')
-  const view = mountSfc(componentInfoComponent, pinia)
-  try {
-    const aside = view.all().find((n) => n.tag === 'aside')
-    assert.ok(aside, 'Component Info aside must be mounted')
-    const h2 = view.all().find((n) => n.tag === 'h2')
-    assert.ok(h2, 'Component Info must have an h2 heading')
-    assert.equal(h2.text, 'Power Breadboard')
-
-    const renderedText = view.text()
-    assert.ok(renderedText.includes('Power Breadboard'), 'Component Info must display Power Breadboard')
-    assert.ok(!renderedText.includes('Solderless Breadboard'), 'Component Info must NOT display Solderless Breadboard')
-  } finally {
-    view.app.unmount()
-  }
-})
-
-test('Component Info of POWER_SUPPLY displays Power Supply', async () => {
-  const pinia = createPinia()
-  setActivePinia(pinia)
-  const circuit = useCircuitStore(), workspace = useWorkspaceStore(), ui = useUiStore()
-
-  circuit.createDraft()
-  const supplyId = circuit.placeModule('POWER_SUPPLY', { x: 2, y: 0, z: 1 })
-  workspace.selectModule(supplyId)
-  ui.openWindow('component-info')
-
-  const componentInfoComponent = await loadSfc('components/editor/ComponentInfoWindow.vue')
-  const view = mountSfc(componentInfoComponent, pinia)
-  try {
-    const aside = view.all().find((n) => n.tag === 'aside')
-    assert.ok(aside, 'Component Info aside must be mounted')
-    const h2 = view.all().find((n) => n.tag === 'h2')
-    assert.ok(h2, 'Component Info must have an h2 heading')
-    assert.equal(h2.text, 'Power Supply')
-
-    const renderedText = view.text()
-    assert.ok(renderedText.includes('Power Supply'), 'Component Info must display Power Supply')
-    assert.ok(!renderedText.includes('Power supply visual'), 'Component Info must NOT display Power supply visual')
-  } finally {
-    view.app.unmount()
-  }
-})
-
-test('Save/Open legacy circuit with BREADBOARD_100 and POWER_SUPPLY operates seamlessly', () => {
-  const pinia = createPinia()
-  setActivePinia(pinia)
-  const store = useCircuitStore()
-
-  const legacyCircuitJson = JSON.stringify({
-    schema_version: '1.0',
-    circuit_id: 'legacy-breadboard-supply',
-    modules: [
-      {
-        id: 'bb_100_module',
-        type: 'BREADBOARD_100',
-        position: { x: 1.0, y: 0.0, z: -2.5 },
-        rotation: 180,
-      },
-      {
-        id: 'power_supply_module',
-        type: 'POWER_SUPPLY',
-        position: { x: -3.0, y: 0.0, z: 4.0 },
-        rotation: 0,
-        properties: {
-          voltage_v: 12.0,
-          current_limit_a: 2.5,
-          power_on: true,
-        },
-      },
-    ],
-    connections: [],
+test('native assembly placement choices show the Power Breadboard and Power Supply names', async context => {
+  const oldDocument = Object.getOwnPropertyDescriptor(globalThis, 'document')
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: new EventTarget() })
+  context.after(() => {
+    if (oldDocument) Object.defineProperty(globalThis, 'document', oldDocument)
+    else Reflect.deleteProperty(globalThis, 'document')
   })
-
-  // 1. Parse and import legacy circuit
-  const parsed = parseCircuitFile(legacyCircuitJson)
-  store.importGraph(parsed)
-
-  assert.equal(store.graph!.modules.length, 2)
-  const bbModule = store.graph!.modules.find((m) => m.id === 'bb_100_module')
-  const psModule = store.graph!.modules.find((m) => m.id === 'power_supply_module')
-
-  assert.ok(bbModule)
-  assert.equal(bbModule.type, 'BREADBOARD_100')
-  assert.equal(bbModule.rotation, 180)
-
-  assert.ok(psModule)
-  assert.equal(psModule.type, 'POWER_SUPPLY')
-  assert.deepEqual(psModule.properties, { voltage_v: 12.0, current_limit_a: 2.5, power_on: true })
-
-  // 2. Export circuit and re-import
-  const exportedJson = store.exportGraph()
-  const reopened = parseCircuitFile(exportedJson)
-
-  assert.equal(reopened.modules.length, 2)
-  const reopenedBb = reopened.modules.find((m) => m.id === 'bb_100_module')
-  const reopenedPs = reopened.modules.find((m) => m.id === 'power_supply_module')
-
-  assert.ok(reopenedBb)
-  assert.equal(reopenedBb.type, 'BREADBOARD_100')
-  assert.deepEqual(reopenedBb.position, { x: 1.0, y: 0.0, z: -2.5 })
-  assert.equal(reopenedBb.rotation, 180)
-
-  assert.ok(reopenedPs)
-  assert.equal(reopenedPs.type, 'POWER_SUPPLY')
-  assert.deepEqual(reopenedPs.position, { x: -3.0, y: 0.0, z: 4.0 })
-  assert.deepEqual(reopenedPs.properties, { voltage_v: 12.0, current_limit_a: 2.5, power_on: true })
+  const pinia = createPinia()
+  const local_pose: NativeAssembly['placements'][number]['local_pose'] =
+    { translation_mm: [0, 0, 0], rotation_xyzw: [0, 0, 0, 1], scale: [1, 1, 1] }
+  const design: NativeAssembly = { kind: 'assembly', placements: [
+    { id: 'BB', name: getDefinition('BREADBOARD_100')!.name, position: [0, 0, 0],
+      movable: true, local_pose: structuredClone(local_pose) },
+    { id: 'PS', name: getDefinition('POWER_SUPPLY')!.name, position: [30, 0, 0],
+      movable: true, local_pose: structuredClone(local_pose) },
+  ] }
+  const view = mountSfc(await loadSfc('components/workbench/execution/NativeAssemblyEditor.vue'), pinia,
+    { design, disabled: false, schematics: [], wiringSchematic: '' })
+  try {
+    await nextTick()
+    const select = view.find('select', 'aria-label', 'Assembly placement')
+    assert.deepEqual(select.children.filter(node => node.tag === 'option').slice(1).map(node => [node.props.value, node.text]),
+      [['BB', 'Power Breadboard (BB)'], ['PS', 'Power Supply (PS)']])
+  } finally { view.app.unmount() }
 })

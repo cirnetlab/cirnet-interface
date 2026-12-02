@@ -136,8 +136,6 @@ test('a board transform moves the mounted footprint without changing the exact p
   assert.equal(Object.hasOwn(part, 'position'), false)
 })
 
-test.todo('Browser verification of release_mount preserves the part world pose, removes bonded contacts, and restores both through Undo/Redo')
-test.todo('Browser verification of off-board drag commits a single detach and a rejected rigid rotation leaves the prior revision untouched')
 
 test('occupancy belongs to each hole while separate holes on one strip remain available', () => {
   const support: ComponentPose = { id: 'BB', type: 'BREADBOARD' }, scene = [support]

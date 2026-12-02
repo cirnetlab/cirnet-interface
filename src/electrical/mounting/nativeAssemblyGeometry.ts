@@ -23,6 +23,8 @@ export const nativeWorldUnits = ([x, y, z]: readonly [number, number, number]): 
   scalePoint(vector(x, y, z), MM_TO_WORLD)
 export const catalogContactId = (id: string): string =>
   id.replace(/_(c|u)/g, (_, token: string) => token === 'c' ? ':' : '_')
+export const nativeContactId = (id: string): string =>
+  id.replace(/[_:]/g, character => character === ':' ? '_c' : '_u')
 const column = (matrix: Matrix3, axis: typeof axes[number]) => vector(matrix[0][axis], matrix[1][axis], matrix[2][axis])
 const into = (frame: Frame, point: Point3): Point3 => addPoint(frame.origin, transformPoint(frame.linear, point))
 
@@ -48,6 +50,35 @@ function orthogonalAxes(frame: Frame) {
   if (Math.max(Math.abs(dotPoint(basis[0], basis[1])), Math.abs(dotPoint(basis[0], basis[2])),
     Math.abs(dotPoint(basis[1], basis[2]))) > 1e-6) throw Error('The sheared assembly transform cannot be used for clearance.')
   return { basis, scales }
+}
+
+export function planNativeMountedContacts(
+  placement: Placement, board: Placement, definition: NativeBoardChoice,
+  translationMm: readonly [number, number, number], degrees: number, snap: boolean,
+) {
+  const type = breadboardTypeForRevision(definition.board, definition.revision)
+  const topology = type && getBreadboardTopology(type), mapping = definition.catalog_contacts
+  if (!type || !topology || !mapping || placement.mount?.board !== board.id) throw Error('The exact supporting board is unavailable.')
+  const { basis, scales } = orthogonalAxes(worldFrame(board))
+  const displacement = nativeWorldUnits(translationMm)
+  const local = basis.map((axis, index) => dotPoint(axis, displacement) / scales[index])
+  const pitch = topology.pitch
+  const offset = vector(snap ? Math.round(local[0] / pitch) * pitch : local[0], local[1],
+    snap ? Math.round(local[2] / pitch) * pitch : local[2])
+  const pivot = nativeWorldUnits(placement.local_pose.translation_mm)
+  const turn = rotationMatrix({ x: 0, y: degrees, z: 0 })
+  const apply = (point: Point3) => addPoint(addPoint(pivot, offset), transformPoint(turn, subtractPoint(point, pivot)))
+  const nativeId = new Map(Object.entries(mapping).map(([native, catalog]) => [catalog, native]))
+  const contacts = placement.mount.contacts.map(binding => {
+    const old = getBreadboardContact(type, mapping[binding.contact])
+    if (!old) throw Error('A mounted terminal has no exact source contact.')
+    const target = apply(vector(...old.localPosition))
+    const candidate = topology.contacts.find(({ localPosition }) => pointDistance(target, vector(...localPosition)) <= tolerance)
+    const contact = candidate && nativeId.get(candidate.contactId)
+    if (!contact) throw Error('The mounted transform must land every terminal on exact board contacts.')
+    return { terminal: binding.terminal, contact }
+  })
+  return { apply, contacts, type }
 }
 
 function body(part: PartDefinition, frame: Frame, centered: boolean): BodyEnvelope {

@@ -33,8 +33,8 @@ import {loadSfc,dispatch} from '../helpers/vueSfc'
 test('real router navigation preserves exact unapplied author JSON until explicit replacement',async()=>{
  const pinia=createPinia();setActivePinia(pinia);useAuthStore().acceptSession(sessionFixture('INSTRUCTOR'))
  const router=createRouter({history:createMemoryHistory(),routes:workspaceRoutes});await router.push('/assignment-documents/a')
- const document=(id:string)=>({schema_version:'2.0',assignment_id:id,title:id,owner_id:'account-user',revision:1,published:false,published_revision:null,feedback_policy:'observed_only',created_at:1,updated_at:1,definition:{schema_version:'1.0',assignment_id:id,title:id,lab_endpoints:[],assessment_policy:'FUNCTIONAL_ONLY'}})
- configureApiClient({fetcher:async url=>Response.json(String(url).endsWith('/a')?document('a'):String(url).endsWith('/b')?document('b'):String(url).includes('assignment-documents')?{schema_version:'2.0',items:[],next_cursor:null}:[])})
+ const document=(id:string)=>({schema_version:'3.0',assignment_id:id,title:id,owner_id:'account-user',revision:1,published:false,published_revision:null,feedback_policy:'observed_only',created_at:1,updated_at:1,definition:{schema_version:'3.0',assignment_id:id,title:id,lab_endpoints:[],assessment_policy:'FUNCTIONAL_ONLY'}})
+ configureApiClient({fetcher:async url=>Response.json(String(url).endsWith('/a')?document('a'):String(url).endsWith('/b')?document('b'):String(url).includes('assignment-documents')?{schema_version:'3.0',items:[],next_cursor:null}:[])})
  const Window=await loadSfc('components/lab/AssignmentWindow.vue'),Nav=defineComponent({setup(){useLabNavigation();return()=>null}})
  const Root=defineComponent({setup(){const route=reactive({...router.currentRoute.value});watch(router.currentRoute,value=>Object.assign(route,value),{flush:'sync'});provide(routerKey,router);provide(routeLocationKey,route);return()=>h('div',[h(Nav),h(Window)])}})
  const view=mountSfc(Root,pinia)

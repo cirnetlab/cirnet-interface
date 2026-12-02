@@ -45,8 +45,8 @@ pub(crate) enum Placement {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct FlexibleRoute {
-    terminal: Id,
-    contact: Id,
+    pub(crate) terminal: Id,
+    pub(crate) contact: Id,
     #[serde(deserialize_with = "control_points")]
     control_points_mm: Vec<[f64; 3]>,
 }

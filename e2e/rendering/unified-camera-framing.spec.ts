@@ -3,8 +3,8 @@ import { mkdir, writeFile } from 'node:fs/promises'
 import { getArtifactDirectory } from '../../scripts/utilities/artifact-paths.mjs'
 import { resolve } from 'node:path'
 import type { Mesh, Object3D, PerspectiveCamera } from 'three'
-import type { CircuitGraph } from '../../src/types/circuit'
-import { exportedNativeGraph, observeNativeScene, sceneReady, workspaceCanvas } from '../helpers/native-scene'
+import { authoredAssembly, benchPlacement, nativeBoard, openAssemblyFixture } from '../helpers/native-assembly-fixture'
+import { observeNativeScene, sceneReady, workspaceCanvas } from '../helpers/native-scene'
 
 type ProbedCanvas = HTMLCanvasElement & { nativeSceneProbe?: { scene: Object3D; camera: PerspectiveCamera; frames: number; target?: number[] }; nativeNavigation?: { target: number[]; reference: number; percent: number } }
 const directory = getArtifactDirectory(`unified-camera/${process.env.CIRNET_CAMERA_BASELINE ? 'before' : 'anchored-after'}`)
@@ -21,18 +21,11 @@ async function settled(page: Page) {
   }, { intervals: [100], timeout: 30_000 }).toBeGreaterThanOrEqual(2)
 }
 
-async function open(page: Page, graph: CircuitGraph) {
-  await expect(page.getByRole('button', { name: 'Open account', exact: true })).toHaveText('Guest', { timeout: 30_000 })
-  await page.getByLabel('Open circuit file', { exact: true }).setInputFiles({ name: 'unified-camera.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(graph)) })
-  await expect.poll(async () => (await exportedNativeGraph(page)).circuit_id, { timeout: 60_000 }).toBe(graph.circuit_id)
-  await settled(page)
-}
-
 async function measure(page: Page) {
   const percent = Number((await page.getByLabel('Workspace magnification', { exact: true }).textContent())?.replace('%', ''))
   const state = await workspaceCanvas(page).evaluate((element, percent) => {
     const canvas = element as ProbedCanvas, probe = canvas.nativeSceneProbe!
-    const manager = (canvas as unknown as { __vueParentComponent?: { setupState?: { manager?: { target: () => { toArray: () => number[] }; navigationSnapshot?: () => { zoom: number; minZoom: number; maxZoom: number; referenceDistance: number; overviewTarget: number[]; boundsRevision: number } } } } }).__vueParentComponent?.setupState?.manager
+    const manager = (canvas as unknown as { __vueParentComponent?: { setupState?: { scene?: { target: () => { toArray: () => number[] }; navigationSnapshot?: () => { zoom: number; minZoom: number; maxZoom: number; referenceDistance: number; overviewTarget: number[]; boundsRevision: number } } } } }).__vueParentComponent?.setupState?.scene
     const navigation = manager?.navigationSnapshot?.()
     const camera = probe.camera, point = camera.position.clone(), projected: number[][] = [], resources: unknown[] = [], modules: Record<string, number[][]> = {}
     let worldMin = [Infinity, Infinity, Infinity], worldMax = [-Infinity, -Infinity, -Infinity]
@@ -56,7 +49,7 @@ async function measure(page: Page) {
         }
       })
     }
-    probe.scene.traverse(object => { if (object.userData.kind === 'module' && object.userData.id !== 'PLACE') visit(object, String(object.userData.id)); if (object.name === 'committed-wires') visit(object, '$wires') })
+    probe.scene.traverse(object => { if (object.userData.assemblyId) visit(object, String(object.userData.id)); if (object.name === 'committed-wires') visit(object, '$wires') })
     const xs = projected.map(point => point[0]), ys = projected.map(point => point[1]), zs = projected.map(point => point[2])
     const gl = canvas.getContext('webgl2'), debug = gl?.getExtension('WEBGL_debug_renderer_info')
     const rect = canvas.getBoundingClientRect(), layout = canvas.closest('.workbench-layout')
@@ -111,20 +104,21 @@ async function zoomOut(page: Page) {
   await expect(page.getByLabel('Workspace magnification', { exact: true })).toHaveText('50%')
 }
 
-function fixture(offset = { x: 0, z: 0 }): CircuitGraph {
-  return { schema_version: '1.2', circuit_id: `unified-camera-${offset.x}-${offset.z}`, modules: [
-    { id: 'SCOPE', type: 'OSCILLOSCOPE', position: { x: offset.x - 15, y: 0, z: offset.z } },
-    { id: 'GEN', type: 'GENERATOR', position: { x: offset.x + 15, y: 0, z: offset.z } },
-    { id: 'DISPLAY', type: 'SEGMENT_SC5611EWA', position: { x: offset.x + 15, y: .33, z: offset.z + 2 }, physicalDescriptor: { version: 1, partId: 'KINGBRIGHT-SC56-11EWA', partRevision: 2, packageId: 'SC56-11EWA-TH-BBI3', packageRevision: 2 } },
-  ], connections: [] }
+function fixture(offset = { x: 0, z: 0 }) {
+  return { instances: [
+    benchPlacement('SCOPE', 'OSCILLOSCOPE', [offset.x - 15, 0, offset.z]),
+    benchPlacement('GEN', 'GENERATOR', [offset.x + 15, 0, offset.z]),
+    benchPlacement('BOARD', 'board', [offset.x + 15, .33, offset.z + 2]),
+  ], boards: [nativeBoard('BOARD')] }
 }
 
 test('camera framing fits separated instruments tightly, preserves an Area zoom anchor and homes a translated circuit', async ({ page }, info) => {
+  test.skip(!process.env.CIRNET_E2E_NATIVE_PROJECT_TOKEN, 'Requires a native Project Manager fixture')
   test.setTimeout(240_000)
   const errors: string[] = []; page.on('pageerror', error => errors.push(error.message))
-  await mkdir(directory, { recursive: true }); await observeNativeScene(page); await page.goto('/'); await sceneReady(page)
-  await open(page, fixture())
-  const original = await exportedNativeGraph(page), stages: { name: string; state: Awaited<ReturnType<typeof measure>> }[] = []
+  await mkdir(directory, { recursive: true }); await observeNativeScene(page); await page.goto('/')
+  await openAssemblyFixture(page, fixture()); await sceneReady(page)
+  const original = await authoredAssembly(page).inputValue(), stages: { name: string; state: Awaited<ReturnType<typeof measure>> }[] = []
   const record = async (name: string) => {
     await settled(page); const state = await measure(page)
     stages.push({ name, state }); await workspaceCanvas(page).screenshot({ path: resolve(directory, `${info.project.name || 'wide'}-${name}.png`), timeout: 90_000 })
@@ -145,15 +139,15 @@ test('camera framing fits separated instruments tightly, preserves an Area zoom 
   pureZoom(inspect, returned)
   await page.getByRole('button', { name: 'Zoom To View Entire Circuit', exact: true }).click()
   const fitAfterArea = await record('fit-after-area-50')
-  expect(await exportedNativeGraph(page), 'Area and zoom retain the exact committed circuit').toEqual(original)
+  expect(await authoredAssembly(page).inputValue(), 'Area and zoom retain the exact committed circuit').toEqual(original)
   expect(returned.resources).toEqual(fit.resources)
   expect(returned.graphics.cssSize).toEqual(fit.graphics.cssSize)
-  await open(page, fixture({ x: 80, z: 40 }))
-  const translated = await exportedNativeGraph(page)
+  await openAssemblyFixture(page, fixture({ x: 80, z: 40 })); await sceneReady(page)
+  const translated = await authoredAssembly(page).inputValue()
   await page.getByRole('button', { name: 'Home view', exact: true }).click()
   const home = await record('home-translated')
   await zoomOut(page); const home50 = await record('home-translated-50')
-  expect(await exportedNativeGraph(page), 'camera commands preserve translated CircuitGraph').toEqual(translated)
+  expect(await authoredAssembly(page).inputValue(), 'camera commands preserve translated CircuitGraph').toEqual(translated)
   const evidence = { fixture: original, translatedFixture: translated, errors, stages }
   await writeFile(resolve(directory, `${info.project.name || 'wide'}-evidence.json`), JSON.stringify(evidence, null, 2))
   await info.attach('camera-framing-evidence', { body: Buffer.from(JSON.stringify(evidence)), contentType: 'application/json' })
@@ -170,11 +164,12 @@ test('camera framing fits separated instruments tightly, preserves an Area zoom 
 })
 
 test('zoom framing preserves target and orientation through off-center native wheel, plus and minus after Area', async ({ page }, info) => {
+  test.skip(!process.env.CIRNET_E2E_NATIVE_PROJECT_TOKEN, 'Requires a native Project Manager fixture')
   test.setTimeout(180_000)
   const errors: string[] = []; page.on('pageerror', error => errors.push(error.message))
-  await mkdir(directory, { recursive: true }); await observeNativeScene(page); await page.goto('/'); await sceneReady(page)
-  await open(page, fixture({ x: 25, z: -18 }))
-  const original = await exportedNativeGraph(page), stages: { name: string; state: Awaited<ReturnType<typeof measure>> }[] = []
+  await mkdir(directory, { recursive: true }); await observeNativeScene(page); await page.goto('/')
+  await openAssemblyFixture(page, fixture({ x: 25, z: -18 })); await sceneReady(page)
+  const original = await authoredAssembly(page).inputValue(), stages: { name: string; state: Awaited<ReturnType<typeof measure>> }[] = []
   const record = async (name: string) => {
     await settled(page); const state = await measure(page); stages.push({ name, state })
     await workspaceCanvas(page).screenshot({ path: resolve(directory, `${info.project.name || 'wide'}-${name}.png`), timeout: 90_000 }); await progress(`${info.project.name || 'wide'}-interaction`, stages); return state
@@ -256,22 +251,25 @@ test('zoom framing preserves target and orientation through off-center native wh
   await expect(page.getByText('Graphics context interrupted. Waiting for recovery…', { exact: true })).toHaveCount(0)
   const restored = await record('context-restored')
   expect(restored.position).toEqual(resizedOverview.position); expect(visible(restored)).toBe(true)
-  expect(await exportedNativeGraph(page)).toEqual(original)
+  expect(await authoredAssembly(page).inputValue()).toEqual(original)
   expect(restored.resources).toEqual(initial.resources)
   expect(errors).toEqual([])
   await writeFile(resolve(directory, `${info.project.name || 'wide'}-interaction-evidence.json`), JSON.stringify({ graph: original, stages, errors }, null, 2))
 })
 
 test('camera Area framing retains a thin foreground wire at the rectangle center and preserves native wire picking', async ({ page }, info) => {
+  test.skip(!process.env.CIRNET_E2E_NATIVE_PROJECT_TOKEN, 'Requires a native Project Manager fixture')
   test.setTimeout(180_000)
-  await mkdir(directory, { recursive: true }); await observeNativeScene(page); await page.goto('/'); await sceneReady(page)
-  const graph: CircuitGraph = { schema_version: '1.2', circuit_id: 'camera-area-wire', modules: [{ id: 'BB', type: 'BREADBOARD', position: { x: 0, y: 0, z: 0 } }], connections: [
-    { source: 'BB.contact:terminal:A:10', destination: 'BB.contact:terminal:D:26', metadata: { wireVisual: { version: 1, color: '#8656a8', routeMode: 'FREE', controlPoints: [{ space: 'world', position: { x: 0, y: 1.5, z: 0 } }], thickness: .035, height: .03 } } },
-  ] }
-  await open(page, graph)
+  await mkdir(directory, { recursive: true }); await observeNativeScene(page); await page.goto('/')
+  await openAssemblyFixture(page, { instances: [benchPlacement('BB', 'board', [0, 0, 0])],
+    boards: [nativeBoard('BB')], jumpers: [{
+      id: 'jumper', start: { board: 'BB', contact: 'terminal_cA_c10' }, end: { board: 'BB', contact: 'terminal_cD_c26' },
+      mode: 'free', color_rgb: [134, 86, 168], points: [{ position_mm: [0, 29.3, 0] }], diameter_mm: .68,
+    }] })
+  await sceneReady(page)
   await page.getByRole('button', { name: 'View TOP', exact: true }).press('Enter'); await settled(page)
   await page.getByRole('button', { name: 'Zoom To View Entire Circuit', exact: true }).click(); await settled(page)
-  const original = await exportedNativeGraph(page), before = await measure(page)
+  const original = await authoredAssembly(page).inputValue(), before = await measure(page)
   const center = await workspaceCanvas(page).evaluate(element => {
     const canvas = element as ProbedCanvas, probe = canvas.nativeSceneProbe!, wire = probe.scene.getObjectByName('committed-wires')?.children.find(object => object.userData.kind === 'wire')
     const path = wire?.children.find(object => (object as { isLine?: boolean }).isLine) as Mesh | undefined
@@ -298,7 +296,7 @@ test('camera Area framing retains a thin foreground wire at the rectangle center
   expect(hit?.kind, 'the thin foreground wire remains at the selected rectangle center').toBe('wire')
   await page.mouse.click(rect.x + rect.width / 2, rect.y + rect.height / 2)
   await expect(page.getByRole('region', { name: 'Jumper wire options', exact: true })).toBeVisible()
-  expect(await exportedNativeGraph(page)).toEqual(original)
+  expect(await authoredAssembly(page).inputValue()).toEqual(original)
   // A thin-wire close-up can require many fixed button steps. Exercise the
   // native wheel for the longer distance, then the actual minus
   // button for the final steps; the first case tests its complete button path.

@@ -7,7 +7,9 @@ import { getBreadboardContact, getBreadboardTopology } from '../../src/electrica
 import { moduleLocalToWorld, worldToModuleLocal } from '../../src/electrical/mounting/modulePose'
 import { solveMounting } from '../../src/electrical/mounting/mounting'
 import { reframeFlexibleMount } from '../../src/electrical/mounting/reframeFlexibleMount'
-import { getPartForModule } from '../../src/data/partCatalog'
+import { planNativeMountedContacts } from '../../src/electrical/mounting/nativeAssemblyGeometry'
+import { getPartForModule, MM_TO_WORLD } from '../../src/data/partCatalog'
+import type { NativeAssembly, NativeBoardChoice } from '../../src/components/workbench/execution/nativeDesign'
 import type { ComponentPose, Point3 } from '../../src/types/circuit'
 import legacyOverride from '@cirnet/contracts/fixtures/component-mechanics-legacy.json' with { type: 'json' }
 
@@ -127,6 +129,35 @@ test('rigid-to-flexible conversion is mechanically valid at the same pin contact
 })
 
 // e2e/lab/native-mount.spec.ts covers native rigid/flexible reanchor, collision failure and Undo/reopen.
-test.todo('Explicit native rebuild previews historical geometry, commits only geometry in one Undo step, and rolls back invalid confirmation without changing wires or connections')
-test.todo('A mounted part moves or half-turns between exact in-board holes as one action and rejects a half-pitch drop with no revision change')
-test.todo('Native capacitor replacement atomically preserves the placement ID, remaps its physical terminal contacts and wire endpoints, and preserves opaque wire metadata')
+// Native rebuild coverage includes sealed-rebuild.test.ts and e2e/workbench/flexible-placement.spec.ts.
+test('native mounted transforms preserve terminal identities and reject off-grid movement', () => {
+  const topology = getBreadboardTopology(board.type)!
+  const definition: NativeBoardChoice = {
+    library: 'standard', board: topology.id, revision: 'r1', contacts: topology.contacts.map(item => item.contactId),
+    catalog_contacts: Object.fromEntries(topology.contacts.map(item => [item.contactId, item.contactId])),
+  }
+  const pitchMm = topology.pitch / MM_TO_WORLD
+  const [left, right] = [10, 14].map(column => getBreadboardContact(board.type, contact(column))!.localPosition)
+  const pose = {
+    translation_mm: [(left[0] + right[0]) / (2 * MM_TO_WORLD), left[1] / MM_TO_WORLD, left[2] / MM_TO_WORLD] as [number, number, number],
+    rotation_xyzw: [0, 0, 0, 1] as [number, number, number, number], scale: [1, 1, 1] as [number, number, number],
+  }
+  const mount: NativeAssembly['placements'][number] = {
+    id: 'R', name: 'R', position: pose.translation_mm, local_pose: pose, movable: false, releasable: true,
+    mount: { board: 'BB', mode: 'flexible', contacts: [
+      { terminal: 'A', contact: contact(10) }, { terminal: 'B', contact: contact(14) },
+    ] },
+  }
+  const support: NativeAssembly['placements'][number] = {
+    id: 'BB', name: 'Board', position: [0, 0, 0], movable: true, local_pose: { ...pose, translation_mm: [0, 0, 0] },
+    transform: [0, 0, 1, 0, 1, 0, -1, 0, 0],
+  }
+  const snapshot = structuredClone(mount)
+  const translated = planNativeMountedContacts(mount, support, definition, [0, 0, -2 * pitchMm], 0, false)
+  assert.deepEqual(translated.contacts.map(pin => [pin.terminal, pin.contact]), [['A', contact(12)], ['B', contact(16)]])
+  const turned = planNativeMountedContacts(mount, support, definition, [0, 0, 0], 180, false)
+  assert.deepEqual(turned.contacts.map(pin => [pin.terminal, pin.contact]), [['A', contact(14)], ['B', contact(10)]])
+  assert.throws(() => planNativeMountedContacts(mount, support, definition, [0, 0, -pitchMm / 2], 0, false), /exact board contacts/)
+  assert.deepEqual(mount, snapshot)
+})
+// Capacitor replacement is covered by the native helper tests and e2e/workbench/flexible-placement.spec.ts.

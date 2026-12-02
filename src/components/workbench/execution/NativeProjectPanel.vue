@@ -45,7 +45,8 @@ const recoveryScope = ref('')
 const recoveryError = ref('')
 const recoveryDraft = ref<Awaited<ReturnType<typeof readNativeDraft>>>()
 const recoveryWritten = ref(false)
-type HistoryEntry = { id: string; contents: string }
+type HistoryEntry = { id: string; contents: string } | { id: string; resources: Record<string, string> }
+type BatchResult = { project: Summary; document: NativeDocument; history: Record<string, string> }
 const undo = ref<HistoryEntry[]>([]), redo = ref<HistoryEntry[]>([])
 const linkedDrawing = ref<NativeDocument>()
 const wiring = ref<CircuitGraphV13>()
@@ -262,12 +263,19 @@ function placeInAssembly(schematic: string, placement: NativeAssemblyPlacement) 
   const selected = current.value, id = documentId.value
   if (!selected || busy.value || dirty.value) return
   void perform(async () => {
+    const catalog = placementLibrary.value
     const result = await call<{ project: Summary; document: NativeDocument }>({
       action: 'place_assembly', id, schematic, basis: basis(selected), placement,
     })
     project.value = result.project
     showDocument(id, result.document)
-    placementLibrary.value = undefined
+    if (catalog?.schematic === schematic &&
+        Object.entries(selected.resource_revisions).every(([resource, revision]) =>
+          resource === id || result.document.resource_revisions[resource] === revision)) {
+      placementLibrary.value = placement.kind === 'component'
+        ? { ...catalog, instances: catalog.instances.filter(instance => instance !== placement.schematic_instance) }
+        : catalog
+    } else placementLibrary.value = undefined
     recordEdit(id, selected.contents)
     emit('designChanged')
     status.value = placement.kind === 'rigid_mount' || placement.kind === 'flexible_mount'
@@ -301,17 +309,24 @@ function addPhysicalLink(schematic: string, start: NativePhysicalEndpoint, end: 
 }
 async function readDocument(id: string) {
   showDocument(id, await call<NativeDocument>({ action: 'read', id }))
+  await refreshRecoveryDraft(id)
+}
+watch(() => auth.nativeDraftTransferRevision, () => { void refreshRecoveryDraft(documentId.value) })
+async function refreshRecoveryDraft(id: string) {
+  const scope = recoveryScope.value, selected = current.value
   recoveryDraft.value = undefined
   recoveryError.value = ''
-  if (!recoveryScope.value) return
+  if (!scope || !selected || !id) return
+  const stillSelected = () => !controller.signal.aborted && scope === recoveryScope.value && selected === current.value
   try {
-    const stored = await readNativeDraft(recoveryScope.value, id)
-    if (stored && stored.contents === current.value?.contents) {
-      await discardNativeDraft(recoveryScope.value, id, stored.documentRevision, stored.contents)
+    const stored = await readNativeDraft(scope, id)
+    if (!stillSelected()) return
+    if (stored && stored.contents === selected.contents) {
+      await discardNativeDraft(scope, id, stored.documentRevision, stored.contents)
       return
     }
     recoveryDraft.value = stored
-  } catch (failure) { reportRecoveryError(failure) }
+  } catch (failure) { if (stillSelected()) reportRecoveryError(failure) }
 }
 function reportRecoveryError(failure: unknown) {
   recoveryError.value = failure instanceof Error ? failure.message : 'Native recovery is unavailable.'
@@ -359,10 +374,11 @@ function clearHistory() {
   undo.value = []
   redo.value = []
 }
-function recordEdit(id: string, contents: string) {
-  undo.value = [...undo.value.slice(-7), { id, contents }]
+function recordHistory(entry: HistoryEntry) {
+  undo.value = [...undo.value.slice(-7), entry]
   redo.value = []
 }
+function recordEdit(id: string, contents: string) { recordHistory({ id, contents }) }
 function chooseDocument(id: string) {
   if (dirty.value || busy.value) return
   void perform(async () => {
@@ -403,6 +419,19 @@ function editLinkedDrawing(edit: DesignEdit) {
   const selected = linkedDrawing.value, id = assemblySchematic.value
   if (!selected || !id || dirty.value || busy.value || selected.manifest_revision !== current.value?.manifest_revision) return
   void perform(() => writeDesign(id, selected, edit))
+}
+function replaceCapacitor(instance: string, revision: string, mount?: Extract<NativeAssemblyPlacement, { kind: 'flexible_mount' }>) {
+  const selected = current.value, id = documentId.value, schematic = assemblySchematic.value
+  if (!selected || selected.design?.kind !== 'assembly' || !schematic || dirty.value || busy.value) return
+  void perform(async () => {
+    const result = await call<BatchResult>({ action: 'replace_capacitor', id, schematic,
+      basis: basis(selected), instance, revision, mount })
+    project.value = result.project
+    showDocument(id, result.document)
+    recordHistory({ id, resources: result.history })
+    emit('designChanged')
+    status.value = 'Native capacitor replaced.'
+  })
 }
 async function writeDesign(id: string, selected: NativeDocument, edit: DesignEdit) {
   const result = await call<{ project: Summary; document: NativeDocument }>({
@@ -451,9 +480,21 @@ function applyHistory(direction: 'undo' | 'redo') {
   void perform(async () => {
     const target = previous.id === documentId.value ? selected : await call<NativeDocument>({ action: 'read', id: previous.id })
     if (target.manifest_revision !== selected.manifest_revision) throw new Error('The project changed. Reopen the document before retrying.')
-    await writeContents(previous.id, target, previous.contents)
+    let entry: HistoryEntry
+    if ('resources' in previous) {
+      const result = await call<BatchResult>({ action: 'restore_design', id: previous.id,
+        basis: basis(target), contents: previous.resources })
+      project.value = result.project
+      if (previous.id === documentId.value) showDocument(previous.id, result.document)
+      else await readDocument(documentId.value)
+      emit('designChanged')
+      entry = { id: previous.id, resources: result.history }
+    } else {
+      await writeContents(previous.id, target, previous.contents)
+      entry = { id: previous.id, contents: target.contents }
+    }
     from.value = from.value.slice(0, -1)
-    to.value = [...to.value, { id: previous.id, contents: target.contents }]
+    to.value = [...to.value, entry]
     status.value = direction === 'undo' ? 'Native edit undone.' : 'Native edit redone.'
   })
 }
@@ -635,7 +676,8 @@ function packageAction(action: 'export_package' | 'verify_package' | 'restore_pa
               :schematics="project.documents.filter(document => document.kind === 'schematic')" :library="placementLibrary" :wiring-schematic="assemblySchematic"
               :drawing="linkedDrawing?.design?.kind === 'schematic' ? linkedDrawing.design : undefined"
               :requested-assembly-part="requestedAssemblyPart"
-              @edit="editDesign" @edit-schematic="editLinkedDrawing" @read="readAssemblyPlacements" @place="placeInAssembly" @wire="addPhysicalLink" />
+              @edit="editDesign" @edit-schematic="editLinkedDrawing" @read="readAssemblyPlacements" @place="placeInAssembly"
+              @wire="addPhysicalLink" @replace-capacitor="replaceCapacitor" />
           </KeepAlive>
           <NativeAssemblyWiring v-if="current.design?.kind === 'assembly'" :key="'wiring:' + documentId"
             :schematics="project.documents.filter(item => item.kind === 'schematic')" :disabled="dirty || busy"

@@ -7,9 +7,11 @@ import { buildComponentVisual, portAnchor } from '../ComponentModel'
 import { applyPowerSupplyControls, supplyControlPatch, type SupplyControl } from '../instruments/PowerSupplyModel'
 import type { SceneComponent } from './SceneContent'
 import { drawFlexibleFootprint } from '../package/FlexiblePackageGeometry'
+import { canUpdatePackageAppearance, updatePackageAppearance } from '../package/PackageAppearance'
 import { updateRigidPackageInsertion } from '../package/MountedPackageInsertion'
 import { createSelectionOutline } from '../selection/SelectionOutline'
 import { disposeObject } from './ObjectResources'
+import type { ContactControlHit } from '../../editor/interaction/contactInteraction'
 
 /** Read-only placement presentation. Positions and transforms are already resolved in native world coordinates. */
 export interface AssemblyPlacementView {
@@ -27,6 +29,8 @@ export interface AssemblyPlacementView {
 export type AssemblyEndpoint =
   | { kind: 'contact'; instance: string; contact: string }
   | { kind: 'port'; instance: string; port: string }
+
+const paintProperties = new Set(['resistanceOhms', 'tolerancePercent', 'powerWatts', 'capacitanceFarads', 'voltageRatingVolts', 'color'])
 
 export function createAssemblyScene() {
   const root = new Group()
@@ -49,7 +53,9 @@ export function createAssemblyScene() {
       const { id, type, properties } = placement
       const isSelected = selection.has(id)
       const supply = type && getDefinition(type)?.visual === 'supply'
-      const appearance = supply ? typeof properties?.current_limit_a === 'number' : properties
+      const paintable = placement.part && canUpdatePackageAppearance(placement.part)
+      const appearance = supply ? typeof properties?.current_limit_a === 'number'
+        : paintable ? Object.fromEntries(Object.entries(properties ?? {}).filter(([key]) => !paintProperties.has(key))) : properties
       const signature = JSON.stringify([type, appearance, placement.part?.id, placement.part?.revision,
         placement.flexible?.geometry, placement.rigid])
       let entry = placementsById.get(id)
@@ -67,6 +73,9 @@ export function createAssemblyScene() {
         root.add(marker)
         entry = { placement, model: marker, signature, selected: false }
         placementsById.set(id, entry)
+      } else if (paintable && entry?.model instanceof Group && placement.part &&
+        JSON.stringify(entry.placement.properties) !== JSON.stringify(properties)) {
+        updatePackageAppearance(entry.model, { properties }, placement.part)
       }
       if (!entry) continue
       entry.placement = placement
@@ -108,7 +117,8 @@ export function createAssemblyScene() {
   }
 
   function pickEndpoint(ray: Raycaster, ignored: (object: Object3D) => boolean): AssemblyEndpoint | undefined {
-    const hit = ray.intersectObjects(root.children, true).find(entry => !ignored(entry.object))
+    const opaque = root.children.filter(object => placementsById.get(object.userData.assemblyId)?.placement.type !== 'LABEL')
+    const hit = ray.intersectObjects(opaque, true).find(entry => !ignored(entry.object))
     if (!hit) return
     let owner = hit.object
     while (owner.parent && owner.parent !== root) owner = owner.parent
@@ -134,6 +144,15 @@ export function createAssemblyScene() {
       if (object.userData.kind === 'control') {
         return { id: object.userData.id as string, control: object.userData.control as SupplyControl }
       }
+    }
+  }
+
+  function pickContactControl(ray: Raycaster, ignored: (object: Object3D) => boolean): ContactControlHit | undefined {
+    const hit = ray.intersectObjects(root.children, true).find(entry => !ignored(entry.object))
+    let property: ContactControlHit['property'] | undefined
+    for (let object = hit?.object; object && object !== root; object = object.parent ?? undefined) {
+      property ??= object.userData.contactControl
+      if (property && object.userData.assemblyId) return { id: object.userData.assemblyId, property }
     }
   }
 
@@ -225,5 +244,5 @@ export function createAssemblyScene() {
   }
 
   const parentOf = (id: string) => placementsById.get(id)?.placement.parent
-  return { root, show, pick, pickEndpoint, pickSupplyControl, previewSupplyControl, translate, rotate, dependentPlacements, getModel, endpointPosition, framePosition, routingPose, parentOf }
+  return { root, show, pick, pickEndpoint, pickSupplyControl, pickContactControl, previewSupplyControl, translate, rotate, dependentPlacements, getModel, endpointPosition, framePosition, routingPose, parentOf }
 }

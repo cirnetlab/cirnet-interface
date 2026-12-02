@@ -23,11 +23,12 @@ const sha=(bytes:Uint8Array)=>createHash('sha256').update(bytes).digest('hex')
 
 test('complete workbench shell, window ownership and explicit transport boundaries survive extraction',()=>{
   const required=['src/main.ts','src/App.vue','src/style.css','src/router/routes.ts','src/three/scene/SceneManager.ts',
-    'src/services/files/circuitFile.ts',...['documents/circuit','workbench/workspace','lab/station','lab/experiment','lab/instrument','workbench/ui'].map(name=>`src/stores/${name}.ts`),
-    ...['SingleWorkspaceShell','chrome/AppTitleBar','palette/ComponentRibbon','chrome/ToolRail','CircuitWorkspace3D','execution/SimulationStatusBar'].map(name=>`src/components/workbench/${name}.vue`),
-    ...['windows/FloatingWindow','windows/FloatingWindowManager','instruments/OscilloscopeWindow','instruments/GeneratorWindow','instruments/SignalMonitorWindow','editor/ComponentInfoWindow','editor/InspectorWindow','editor/HexEditorWindow'].map(name=>`src/components/${name}.vue`)]
+    'src/services/recovery/nativeDrafts.ts',...['workbench/workspace','lab/station','lab/experiment','lab/instrument','workbench/ui'].map(name=>`src/stores/${name}.ts`),
+    ...['SingleWorkspaceShell','chrome/AppTitleBar','palette/ComponentRibbon','chrome/ToolRail','execution/NativeProjectPanel','execution/NativeAssemblyEditor','execution/NativeSchematicEditor','execution/SimulationStatusBar'].map(name=>`src/components/workbench/${name}.vue`),
+    ...['windows/FloatingWindow','windows/FloatingWindowManager','instruments/OscilloscopeWindow','instruments/GeneratorWindow','instruments/SignalMonitorWindow','editor/InspectorWindow','workbench/execution/NativeMemoryEditor'].map(name=>`src/components/${name}.vue`)]
   for(const path of required)assert.ok(text(path).length,path)
   assert.match(text('src/App.vue'),/SingleWorkspaceShell/)
+  assert.match(text('src/components/workbench/SingleWorkspaceShell.vue'),/<NativeProjectPanel\b/)
   assert.doesNotMatch(text('src/App.vue'),/RouterLink|RouterView/)
   assert.match(text('src/components/workbench/chrome/AppTitleBar.vue'),/CIRNET LAB/)
   assert.match(text('src/components/HardwareStatus.vue'),/Simulation/)

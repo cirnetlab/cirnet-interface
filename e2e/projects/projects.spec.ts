@@ -248,7 +248,7 @@ test('two browser tabs preserve the native draft and Save As leaves the conflict
   }
 })
 
-test('native IndexedDB draft survives reload and stays private while a Remote guest projection is explicitly claimed', async ({ page, context }) => {
+test('explicit guest transfer preserves the native IndexedDB draft and the Remote projection', async ({ page, context }) => {
   test.skip(!token || !password, 'Requires the real local Native Project Manager helper and test account')
   test.setTimeout(120_000)
   await page.goto('/')
@@ -295,7 +295,8 @@ test('native IndexedDB draft survives reload and stays private while a Remote gu
   expect((await (await context.request.get(documentPath(guestDocument.document_id))).json()).graph).toEqual(canonical)
   await page.getByRole('button', { name: 'Close Project Manager', exact: true }).click()
   await expect(contents(page)).toHaveValue(bytes)
-  await expect(workbench(page).getByRole('button', { name: 'Restore native draft', exact: true })).toBeHidden()
+  await workbench(page).getByRole('button', { name: 'Restore native draft', exact: true }).click()
+  await expect(contents(page)).toHaveValue(draft)
   await page.getByRole('button', { name: 'Open account', exact: true }).click()
   await page.getByRole('button', { name: 'Sign out', exact: true }).click()
   await expect(page.getByRole('button', { name: 'Sign in', exact: true })).toBeVisible()

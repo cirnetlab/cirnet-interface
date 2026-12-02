@@ -1,515 +1,383 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { nextTick } from 'vue'
-import { wireHarness } from '../helpers/wireHarness'
-import { readWireVisual } from '../../src/wires/presentation/wireVisual'
-import { resolveElectricalNets } from '../../src/electrical/connectivity/nets'
 import { Mesh, Vector3 } from 'three'
-import { parseCircuitFile } from '../../src/services/files/circuitFile'
+import { nativeContact, nativeJumper, nativePlacement, renderedWire, wireHarness } from '../helpers/wireHarness'
+import { readNativeJumperRoute } from '../../src/components/workbench/execution/nativeJumperRoutes'
+import { defaultWireVisual } from '../../src/wires/presentation/wireVisual'
+import type { Point3, WireVisual } from '../../src/types/circuit'
+import type { SolvedWireRoute } from '../../src/wires/routing/wireRouting'
 import { assertHealthyWireGeometry } from '../helpers/wireGeometryAssertions'
 
-test('right-click adds repeated corners, left empty clicks do not bend, and endpoint commit stays atomic', async () => {
-  const h = wireHarness()
+const board = nativePlacement('board', 'BREADBOARD')
+const contact = (id: string) => nativeContact(board.id, id)
+const initial = { ...defaultWireVisual(), routeMode: 'FREE' as const, height: .04, thickness: .052 }
+const anchor = (x: number, y: number, z: number) =>
+  ({ space: 'module' as const, moduleId: board.id, position: { x, y, z } })
+const midpoint = ({ start, end }: { start: Point3; end: Point3 }) =>
+  ({ x: (start.x + end.x) / 2, y: (start.y + end.y) / 2, z: (start.z + end.z) / 2 })
+const span = (route: SolvedWireRoute, filter: (segment: SolvedWireRoute['segments'][number]) => boolean) =>
+  (route.renderSegments ?? route.segments).filter(filter)
+    .sort((a, b) => Math.hypot(b.end.x - b.start.x, b.end.z - b.start.z) - Math.hypot(a.end.x - a.start.x, a.end.z - a.start.z))[0]!
+type Harness = Awaited<ReturnType<typeof wireHarness>>
+
+const design = (jumpers: NonNullable<Harness['design']['value']['jumpers']> = []) =>
+  ({ kind: 'assembly' as const, placements: [board], jumpers })
+const currentVisual = (h: Harness, index = 0) => readNativeJumperRoute(h.design.value.jumpers![index]!)
+const electrical = (h: Harness) => h.design.value.jumpers?.map(({ start, end }) => ({ start, end }))
+const preview = (h: Harness) => h.manager.scene.getObjectByName('wire-drawing-preview') as Mesh | undefined
+
+async function selectWire(h: Harness, wire: ReturnType<typeof renderedWire>) {
+  h.down(h.wireEvent(wire))
+  await h.sync()
+}
+
+test('exact socket clicks and repeated right corners emit one native jumper only on the destination click', async () => {
+  const h = await wireHarness({ design: design() })
   try {
-    const bb = h.circuit.placeModule('BREADBOARD', { x: 0, y: 0, z: 0 }); await nextTick(); h.flush(); h.circuit.past = []
-    const first = `${bb}.contact:terminal:A:01`, last = `${bb}.contact:terminal:J:08`
-    h.editor.pointerDown(h.endpointEvent(first))
-    for (const [index, point] of [{ x: -3.25, y: .36, z: -.845 }, { x: -3.25, y: .36, z: 0 }, { x: -3.25, y: .36, z: .845 }].entries()) {
-      const event = h.eventAt(point, 1, 2, true)
-      h.editor.pointerMove(event); h.editor.pointerDown(event)
+    const first = contact('terminal:A:01'), last = contact('terminal:J:08')
+    h.down(h.endpointEvent(first))
+    for (const [index, z] of [-.845, 0, .845].entries()) {
+      const event = h.eventAt({ x: -3.25, y: .36, z }, { button: 2, altKey: true })
+      h.move(event)
+      h.down(event)
       let prevented = false
-      h.editor.contextMenu({ clientX: event.clientX, clientY: event.clientY, preventDefault() { prevented = true }, stopPropagation() {}, stopImmediatePropagation() {} } as unknown as MouseEvent)
-      assert.equal(prevented, true); assert.equal(h.workspace.pendingPort, first)
-      assert.equal(h.editor.wireRouting.controlPoints.value.length, index + 1, 'contextmenu cannot add the same corner twice')
+      h.dispatch('onContextmenu', { ...event, preventDefault() { prevented = true } })
+      assert.equal(prevented, true)
+      assert.equal(h.wireRequests.length, 0, 'the browser context event must not commit')
+      h.flush()
+      assert.equal(preview(h)?.userData.route.handles.length, index + 1)
     }
-    h.editor.pointerDown(h.eventAt({ x: -2, y: .36, z: 0 }))
-    assert.equal(h.editor.wireRouting.controlPoints.value.length, 3)
-    h.editor.keydown({ key: 'Backspace', preventDefault() {} } as KeyboardEvent)
-    assert.equal(h.editor.wireRouting.controlPoints.value.length, 2)
-    assert.equal(h.circuit.past.length, 0)
-    h.editor.pointerDown(h.endpointEvent(last)); await nextTick()
-    assert.equal(h.circuit.graph!.connections.length, 1); assert.equal(h.circuit.past.length, 1)
-    h.circuit.undo(); await nextTick(); assert.equal(h.circuit.graph!.connections.length, 0)
-    h.editor.connect(first); h.editor.keydown({ key: 'Escape' } as KeyboardEvent)
-    assert.equal(h.workspace.pendingPort, null)
+    h.down(h.eventAt({ x: -2, y: .36, z: 0 }))
+    h.key('Backspace')
+    h.move(h.endpointEvent(last))
+    h.flush()
+    assert.equal(preview(h)?.userData.route.handles.length, 2, 'an empty left click adds no bend and Backspace removes one')
+    assert.deepEqual(h.design.value.jumpers, [])
+    h.down(h.endpointEvent(last))
+    await h.sync()
+    const request = h.wireRequests[0]!
+    assert.equal(h.wireRequests.length, 1)
+    assert.deepEqual([request.start, request.end], [first, last])
+    assert.equal(request.route?.points.length, 2)
+    assert.equal(h.design.value.jumpers?.length, 1)
+    assert.equal(preview(h), undefined)
+    h.down(h.endpointEvent(first))
+    h.key('Escape')
+    await h.sync()
+    assert.equal(h.wireRequests.length, 1)
+    assert.match(h.view.text(), /Select a board contact or port/)
   } finally { h.dispose() }
 })
 
-test('Wire clicks exact holes and multiple right-click bends before one atomic commit', async () => {
-  const h = wireHarness()
+test('logical ports connect to exact board contacts as native physical links', async () => {
+  const source = nativePlacement('switch', 'DIGITAL_SWITCH', { x: -6, y: 0, z: 0 })
+  const h = await wireHarness({ design: { ...design(), placements: [board, source] } })
   try {
-    const bb = h.circuit.placeModule('BREADBOARD', { x: 0, y: 0, z: 0 }); await nextTick(); h.flush(); h.circuit.past = []
-    const first = `${bb}.contact:terminal:A:01`, second = `${bb}.contact:terminal:J:08`
-    h.editor.pointerDown(h.endpointEvent(first))
-    assert.equal(h.workspace.pendingPort, first)
-    for (const point of [{ x: -3.25, y: .36, z: -.845 }, { x: -3.25, y: .36, z: .845 }]) {
-      const event = h.eventAt(point, 1, 2, true)
-      h.editor.pointerMove(event); h.editor.pointerDown(event); h.editor.pointerUp(event)
-    }
-    h.editor.pointerMove(h.endpointEvent(second)); h.flush()
-    assert.equal(h.editor.wireRouting.controlPoints.value.length, 2)
-    assert.ok(h.manager.scene.getObjectByName('wire-drawing-preview'))
-    assert.equal(h.circuit.graph!.connections.length, 0); assert.equal(h.circuit.past.length, 0)
-    h.editor.pointerDown(h.endpointEvent(second)); await nextTick(); h.flush()
-    assert.equal(h.circuit.graph!.connections.length, 1); assert.equal(h.circuit.past.length, 1)
-    assert.equal(readWireVisual(h.circuit.graph!.connections[0]).controlPoints.length, 2)
-    assert.equal(h.workspace.pendingPort, null)
-    h.circuit.undo(); await nextTick(); assert.equal(h.circuit.graph!.connections.length, 0)
-    h.circuit.redo(); await nextTick(); assert.equal(h.circuit.graph!.connections.length, 1)
+    const port = { kind: 'port' as const, instance: source.id, port: 'OUT' }
+    const hole = contact('terminal:A:01')
+    const camera = h.manager.camera.position.clone()
+    h.down(h.endpointEvent(port))
+    h.down(h.endpointEvent(hole))
+    await h.sync()
+    assert.deepEqual(h.wireRequests, [{ schematic: 'schematic', start: port, end: hole, route: undefined, replace: undefined }])
+    assert.deepEqual(h.design.value.physical_links, [{ id: 'request-1', start: port, end: hole }])
+    assert.ok(h.manager.camera.position.equals(camera))
   } finally { h.dispose() }
 })
 
-test('right-click adds corners and keyboard cancels without pan or history; logical ports still connect', async () => {
-  const h = wireHarness()
+test('draft copper is visible on start and its free tip follows provisional corners', async () => {
+  const h = await wireHarness({ design: design() })
   try {
-    const bb = h.circuit.placeModule('BREADBOARD', { x: 0, y: 0, z: 0 }), sw = h.circuit.placeModule('DIGITAL_SWITCH', { x: -6, y: 0, z: 0 })
-    await nextTick(); h.flush(); h.circuit.past = []
-    const first = `${bb}.contact:terminal:A:01`
-    h.editor.connect(first)
-    const camera = h.manager.camera.position.clone(), empty = h.eventAt({ x: -3.25, y: .37, z: -.845 }, 1, 2)
-    h.editor.pointerMove(empty); h.editor.pointerDown(empty); h.editor.pointerUp(empty)
-    assert.equal(h.editor.wireRouting.controlPoints.value.length, 1)
-    h.editor.keydown({ key: 'Backspace', preventDefault() {} } as KeyboardEvent)
-    assert.equal(h.editor.wireRouting.controlPoints.value.length, 0); assert.equal(h.workspace.pendingPort, first)
-    h.editor.pointerDown(h.pointer(500, 350, 1, 2))
-    assert.equal(h.workspace.pendingPort, first); assert.equal(h.editor.wireRouting.controlPoints.value.length, 1)
-    h.editor.keydown({ key: 'Escape' } as KeyboardEvent)
-    assert.equal(h.workspace.pendingPort, null); assert.equal(h.circuit.past.length, 0); assert.ok(h.manager.camera.position.equals(camera))
-    h.editor.connect(`${sw}.OUT`); h.editor.connect(first); await nextTick()
-    assert.equal(h.circuit.graph!.connections.length, 1); assert.equal(h.circuit.past.length, 1)
-    assert.equal(resolveElectricalNets(h.circuit.graph!).nets.find(n => n.drivers.includes(`${sw}.OUT`))!.endpoints.includes(first), true)
-    h.editor.connect(first); h.editor.keydown({ key: 'Escape' } as KeyboardEvent)
-    assert.equal(h.workspace.pendingPort, null); assert.equal(h.circuit.past.length, 1)
-  } finally { h.dispose() }
-})
-
-test('bend and segment dragging commit once each while endpoints and electrical nets remain fixed', async () => {
-  const h = wireHarness()
-  try {
-    const bb = h.circuit.placeModule('BREADBOARD', { x: 0, y: 0, z: 0 })
-    const wire = { source: `${bb}.contact:terminal:A:01`, destination: `${bb}.contact:terminal:J:08` }
-    h.circuit.connectEndpoints(wire.source, wire.destination, { version: 1, color: '#d8493f', routeMode: 'FREE', thickness: .036, height: .03, controlPoints: [
-      { space: 'module', moduleId: bb, position: { x: -3.51, y: .5, z: -.845 } },
-      { space: 'module', moduleId: bb, position: { x: -3.51, y: .5, z: .845 } },
-    ] })
-    h.workspace.setTool('select'); h.workspace.selectWire(wire.source, wire.destination)
-    await nextTick(); h.flush(); h.circuit.past = []
-    const nets = resolveElectricalNets(h.circuit.graph!).nets
-    const handle = h.manager.wireRoute(wire)!.handles[0]
-    h.editor.pointerDown(h.eventAt(handle.position))
-    assert.equal(h.captured.size, 1)
-    for (let i = 0; i < 20; i++) h.editor.pointerMove(h.eventAt({ x: -3.25, y: .5, z: -.845 }, 1, 0, true))
-    assert.equal(h.circuit.past.length, 0)
-    h.editor.pointerUp(h.eventAt({ x: -3.25, y: .5, z: -.845 }, 1, 0, true)); await nextTick(); h.flush()
-    assert.equal(h.circuit.past.length, 1); assert.equal(h.captured.size, 0)
-    assert.ok(Math.abs(readWireVisual(h.circuit.graph!.connections[0]).controlPoints[0].position.x + 3.25) < 1e-8)
-    const route = h.manager.wireRoute(wire)!, segment = route.segments.find(s => s.fromHandle === 0 && s.toHandle === 1)!
-    const middle = { x: (segment.start.x + segment.end.x) / 2, y: .5, z: 0 }
-    h.editor.pointerDown(h.eventAt(middle)); h.editor.pointerMove(h.eventAt({ ...middle, x: middle.x - .26 }, 1, 0, true)); h.editor.pointerUp(h.eventAt({ ...middle, x: middle.x - .26 }, 1, 0, true)); await nextTick()
-    assert.equal(h.circuit.past.length, 2)
-    assert.deepEqual(resolveElectricalNets(h.circuit.graph!).nets, nets)
-    assert.deepEqual({ source: h.circuit.graph!.connections[0].source, destination: h.circuit.graph!.connections[0].destination }, wire)
-    h.circuit.undo(); h.circuit.redo(); await nextTick()
-    assert.deepEqual(resolveElectricalNets(h.circuit.graph!).nets, nets)
-  } finally { h.dispose() }
-})
-
-test('add/remove bends color and mode edit visuals only, and cancelled or stale captured edits do not commit', async () => {
-  const h = wireHarness()
-  try {
-    const bb = h.circuit.placeModule('BREADBOARD', { x: 0, y: 0, z: 0 })
-    const wire = { source: `${bb}.contact:terminal:A:01`, destination: `${bb}.contact:terminal:J:08` }
-    const visual = { version: 1 as const, color: '#d8493f', routeMode: 'FREE' as const, thickness: .036, height: .03, controlPoints: [
-      { space: 'module' as const, moduleId: bb, position: { x: -3.51, y: .36, z: -.845 } },
-      { space: 'module' as const, moduleId: bb, position: { x: -3.51, y: .36, z: .845 } },
-    ] }
-    h.circuit.connectEndpoints(wire.source, wire.destination, visual)
-    h.workspace.setTool('select'); h.workspace.selectWire(wire.source, wire.destination); await nextTick(); h.flush(); h.circuit.past = []
-    const middle = h.eventAt({ x: -3.51, y: .36, z: 0 })
-    h.editor.wireRouting.doubleClick(middle as unknown as MouseEvent); await nextTick()
-    assert.equal(readWireVisual(h.circuit.graph!.connections[0]).controlPoints.length, 3)
-    h.workspace.selectedWireBend = 1; h.editor.keydown({ key: 'Delete', preventDefault() {} } as KeyboardEvent); await nextTick()
-    assert.equal(h.circuit.graph!.connections.length, 1); assert.equal(readWireVisual(h.circuit.graph!.connections[0]).controlPoints.length, 2)
-    h.editor.wireRouting.setColor('#8656a8'); h.editor.wireRouting.setRouteMode('ORTHOGONAL'); await nextTick()
-    assert.equal(h.circuit.past.length, 4)
-    assert.equal(readWireVisual(h.circuit.graph!.connections[0]).color, '#8656a8')
-    const handle = h.manager.wireRoute(wire)!.handles[0], before = h.circuit.snapshot()
-    h.editor.pointerDown(h.eventAt(handle.position)); h.editor.pointerMove(h.eventAt({ x: -3, y: .36, z: -.845 }))
-    h.editor.pointerUp(h.eventAt({ x: -3, y: .36, z: -.845 }, 2)); assert.equal(h.captured.size, 1)
-    h.editor.keydown({ key: 'Escape' } as KeyboardEvent); assert.equal(h.captured.size, 0); assert.equal(h.circuit.snapshot(), before)
-    h.editor.pointerDown(h.eventAt(h.manager.wireRoute(wire)!.handles[0].position))
-    h.circuit.disconnectPorts(wire.source, wire.destination); h.circuit.connectEndpoints(wire.source, wire.destination, visual)
-    const history = h.circuit.past.length
-    h.editor.pointerUp(h.eventAt({ x: -2, y: .36, z: -.845 })); await nextTick()
-    assert.equal(h.circuit.past.length, history); assert.equal(readWireVisual(h.circuit.graph!.connections[0]).color, '#d8493f')
-  } finally { h.dispose() }
-})
-
-test('input-first orthogonal preview keeps its exact shape when canonical endpoints reverse on commit', async () => {
-  const h = wireHarness()
-  try {
-    const a = h.circuit.placeModule('DIGITAL_SWITCH', { x: -3, y: 0, z: -2 }), b = h.circuit.placeModule('LED', { x: 3, y: 0, z: 2 })
-    h.workspace.wireRouteMode = 'ORTHOGONAL'; await nextTick(); h.flush()
-    h.editor.connect(`${b}.IN`); h.editor.pointerMove(h.endpointEvent(`${a}.OUT`)); h.flush()
-    const preview = h.manager.scene.getObjectByName('wire-drawing-preview')!.userData.route.points.map((p: { x: number; y: number; z: number }) => ({ ...p }))
-    h.editor.connect(`${a}.OUT`); await nextTick(); h.flush()
-    const wire = h.circuit.graph!.connections[0]
-    const route = h.manager.wireRoute(wire)!
-    assert.deepEqual(route.points, preview.reverse())
-    assert.ok(route.handles.every(handle => Math.hypot(handle.position.x - route.points.at(-1)!.x, handle.position.y - route.points.at(-1)!.y, handle.position.z - route.points.at(-1)!.z) > 1e-8), 'pinned endpoint cannot become a bend handle')
-  } finally { h.dispose() }
-})
-
-test('a bend drag returning to its starting route creates no history entry', async () => {
-  const h = wireHarness()
-  try {
-    const bb = h.circuit.placeModule('BREADBOARD', { x: 0, y: 0, z: 0 })
-    const wire = { source: `${bb}.contact:terminal:A:01`, destination: `${bb}.contact:terminal:J:08` }
-    h.circuit.connectEndpoints(wire.source, wire.destination, { version: 1, color: '#d8493f', routeMode: 'FREE', thickness: .036, controlPoints: [{ space: 'module', moduleId: bb, position: { x: -3.51, y: .36, z: -.845 } }] })
-    h.workspace.setTool('select'); h.workspace.selectWire(wire.source, wire.destination); await nextTick(); h.flush(); h.circuit.past = []
-    const handle = h.manager.wireRoute(wire)!.handles[0].position, snapshot = h.circuit.snapshot()
-    h.editor.pointerDown(h.eventAt(handle)); h.editor.pointerMove(h.eventAt({ ...handle, x: handle.x + .26 }, 1, 0, true)); h.editor.pointerUp(h.eventAt(handle, 1, 0, true))
-    assert.equal(h.circuit.past.length, 0); assert.equal(h.circuit.snapshot(), snapshot)
-  } finally { h.dispose() }
-})
-
-test('outside-board bends are world anchored and use the outside grid after the board moves', async () => {
-  const h = wireHarness()
-  try {
-    const bb = h.circuit.placeModule('BREADBOARD', { x: 0, y: 0, z: 0 }); await nextTick(); h.flush()
-    h.editor.connect(`${bb}.contact:terminal:A:01`)
-    h.editor.pointerDown(h.eventAt({ x: 6, y: .37, z: 3 }, 1, 2))
-    const point = h.editor.wireRouting.controlPoints.value[0]
-    assert.equal(point.space, 'world')
-    assert.ok(Math.abs(point.position.x - 5.98) < 1e-8); assert.ok(Math.abs(point.position.z - 2.99) < 1e-8)
-    h.editor.connect(`${bb}.contact:terminal:J:08`); await nextTick()
-    const wire = h.circuit.graph!.connections[0]
-    h.circuit.moveModule(bb, { x: 1, y: .2, z: 2 }); h.circuit.rotateModule(bb, 37); await nextTick(); h.flush()
-    const stored = readWireVisual(h.circuit.graph!.connections[0]).controlPoints[0]
-    assert.deepEqual(stored, point)
-    const handle = h.manager.wireRoute(wire)!.handles.find(p => Math.abs(p.position.x - 5.98) < 1e-8 && Math.abs(p.position.z - 2.99) < 1e-8)
-    assert.ok(handle); assert.ok(Math.abs(handle.position.y - point.position.y) < 1e-8)
-  } finally { h.dispose() }
-})
-
-test('Wire mode endpoints win over selected segment margins at occupied and adjacent sockets', async () => {
-  const h = wireHarness()
-  try {
-    const bb = h.circuit.placeModule('BREADBOARD', { x: 0, y: 0, z: 0 })
-    const wire = { source: `${bb}.contact:terminal:A:01`, destination: `${bb}.contact:terminal:J:08` }
-    h.circuit.connectEndpoints(wire.source, wire.destination, { version: 1, color: '#d8493f', routeMode: 'FREE', thickness: .036, controlPoints: [] })
-    h.workspace.selectWire(wire.source, wire.destination); await nextTick(); h.flush(); h.circuit.past = []
-    for (const endpoint of [wire.source, `${bb}.contact:terminal:B:01`]) {
-      h.editor.pointerMove(h.endpointEvent(endpoint)); h.editor.pointerDown(h.endpointEvent(endpoint))
-      assert.equal(h.workspace.pendingPort, endpoint)
-      assert.equal(h.editor.wireRouting.editing.value, false); assert.equal(h.editor.wireRouting.drawing.value, true)
-      h.editor.keydown({ key: 'Escape' } as KeyboardEvent)
-      h.workspace.selectWire(wire.source, wire.destination); await nextTick(); h.flush()
-    }
-    assert.equal(h.circuit.past.length, 0)
-  } finally { h.dispose() }
-})
-
-test('RMB toggles the last provisional corner by snapped position or small motion without cancelling the draft', async () => {
-  const h = wireHarness()
-  try {
-    const bb = h.circuit.placeModule('BREADBOARD', { x: 0, y: 0, z: 0 }); await nextTick(); h.flush(); h.circuit.past = []
-    const first = `${bb}.contact:terminal:A:01`
-    h.editor.connect(first)
-    const point = h.eventAt({ x: -3.25, y: .37, z: -.845 }, 1, 2)
-    h.editor.pointerDown(point); assert.equal(h.editor.wireRouting.controlPoints.value.length, 1)
-    h.editor.pointerDown(point); assert.equal(h.editor.wireRouting.controlPoints.value.length, 0)
-    assert.equal(h.workspace.pendingPort, first)
-    h.editor.pointerDown(h.eventAt({ x: -3.25, y: .37, z: -.845 }, 1, 2, true))
-    h.editor.pointerMove(h.pointer(point.clientX + 1, point.clientY + 1, 1, 0, true))
-    h.editor.pointerDown(h.pointer(point.clientX + 1, point.clientY + 1, 1, 2, true))
-    assert.equal(h.editor.wireRouting.controlPoints.value.length, 0)
-    for (const p of [{ x: -3.25, y: .37, z: -.845 }, { x: -3, y: .37, z: -.2 }, { x: -3.5, y: .37, z: .4 }, { x: -2.8, y: .37, z: .9 }]) {
-      const event = h.eventAt(p, 1, 2); h.editor.pointerMove(event); h.editor.pointerDown(event)
-    }
-    assert.equal(h.editor.wireRouting.controlPoints.value.length, 4)
-    assert.equal(h.workspace.pendingPort, first); assert.equal(h.circuit.past.length, 0)
-    assert.equal(h.editor.wireRouting.routeMode.value, 'FREE')
-    h.editor.keydown({ key: 'Escape' } as KeyboardEvent); assert.equal(h.workspace.pendingPort, null)
-  } finally { h.dispose() }
-})
-
-test('fifty completed bend and segment gestures keep stable user anchors, geometry, nets and v1 history/files', async () => {
-  for (const mode of ['FREE', 'ORTHOGONAL'] as const) {
-    const h = wireHarness()
-    try {
-      const bb = h.circuit.placeModule('BREADBOARD', { x: 0, y: 0, z: 0 })
-      const wire = { source: `${bb}.contact:terminal:A:01`, destination: `${bb}.contact:terminal:J:08` }
-      h.circuit.connectEndpoints(wire.source, wire.destination, { version: 1, routeMode: mode, color: '#d8493f', thickness: .052, height: .04, controlPoints: [
-        { space: 'module', moduleId: bb, position: { x: -3.25, y: .6, z: -.845 } },
-        { space: 'module', moduleId: bb, position: { x: -2.99, y: .6, z: .845 } },
-      ] })
-      h.workspace.setTool('select'); h.workspace.selectWire(wire.source, wire.destination); await nextTick(); h.flush(); h.circuit.past = []
-      const nets = resolveElectricalNets(h.circuit.graph!).nets
-      for (let i = 0; i < 50; i++) {
-        const route = h.manager.wireRoute(wire)!, sign = i % 4 < 2 ? 1 : -1
-        let start: { x: number; y: number; z: number }
-        if (i % 2 === 0) start = route.handles.find(handle => handle.index === 0)!.position
-        else {
-          const segment = route.segments.filter(segment => segment.beforeUserIndex === 0 && segment.afterUserIndex === 1).sort((a, b) => Math.hypot(b.end.x - b.start.x, b.end.z - b.start.z) - Math.hypot(a.end.x - a.start.x, a.end.z - a.start.z))[0]
-          start = { x: (segment.start.x + segment.end.x) / 2, y: (segment.start.y+segment.end.y)/2, z: (segment.start.z + segment.end.z) / 2 }
-        }
-        const end = { ...start, x: start.x + .13 * sign, z: start.z + .13 * sign }
-        h.editor.pointerDown(h.eventAt(start)); assert.equal(h.editor.wireRouting.editing.value, true)
-        const history = h.circuit.past.length,snapshot=h.circuit.snapshot()
-        for (let burst = 0; burst < 3; burst++) h.editor.pointerMove(h.eventAt(end, 1, 0, true))
-        assert.equal(h.circuit.past.length, history)
-        h.editor.pointerUp(h.eventAt(end, 1, 0, true)); await nextTick(); h.flush()
-        if(h.circuit.snapshot()===snapshot)assert.equal(h.circuit.past.length,history,'invalid or no-op route returns without history')
-        else assert.equal(h.circuit.past.length,history+1,'one history entry per valid completed gesture')
-        assert.equal(readWireVisual(h.circuit.graph!.connections[0]).controlPoints.length, 2)
-        assert.deepEqual({ source: h.circuit.graph!.connections[0].source, destination: h.circuit.graph!.connections[0].destination }, wire)
-        assert.deepEqual(resolveElectricalNets(h.circuit.graph!).nets, nets)
-        assertHealthyWireGeometry((h.manager.wires.children[0] as Mesh).geometry)
-        assert.equal(h.captured.size, 0)
-      }
-      assert.ok(h.circuit.past.length>0,'the fifty gestures include valid committed edits')
-      const current = h.circuit.snapshot()
-      h.circuit.undo(); h.circuit.redo(); await nextTick(); assert.equal(h.circuit.snapshot(), current)
-      const saved = h.circuit.exportGraph(), reopened = parseCircuitFile(saved)
-      assert.deepEqual(reopened.connections, h.circuit.graph!.connections)
-      h.circuit.importGraph(reopened); await nextTick(); h.flush()
-      assert.deepEqual(resolveElectricalNets(h.circuit.graph!).nets, nets)
-      assertHealthyWireGeometry((h.manager.wires.children[0] as Mesh).geometry)
-    } finally { h.dispose() }
-  }
-})
-
-test('draft copper appears on start and its free tip stays at the preview end through provisional corners', async () => {
-  const h = wireHarness()
-  try {
-    const bb = h.circuit.placeModule('BREADBOARD', { x: 0, y: 0, z: 0 }); await nextTick(); h.flush()
-    h.editor.connect(`${bb}.contact:terminal:A:01`); h.flush()
-    const preview = h.manager.scene.getObjectByName('wire-drawing-preview') as Mesh
-    assert.ok(preview.getObjectByName('wire-conductor-free'))
+    h.down(h.endpointEvent(contact('terminal:A:01')))
+    h.flush()
+    assert.ok(preview(h)?.getObjectByName('wire-conductor-free'))
     for (const point of [{ x: -3.25, y: .36, z: -.845 }, { x: -3, y: .36, z: 0 }]) {
-      const event = h.eventAt(point, 1, 2, true); h.editor.pointerMove(event); h.editor.pointerDown(event); h.flush()
-      const core = preview.getObjectByName('wire-conductor-free') as Mesh,tip=core.userData.terminals[1].tip,end=preview.userData.route.points.at(-1)
-      assert.ok(new Vector3(tip.x,tip.y,tip.z).distanceTo(new Vector3(end.x,end.y,end.z)) < 1e-8)
-      assertHealthyWireGeometry(preview.geometry)
+      const event = h.eventAt(point, { button: 2, altKey: true })
+      h.move(event)
+      h.down(event)
+      h.flush()
+      const mesh = preview(h)!
+      const tip = mesh.getObjectByName('wire-conductor-free')!.userData.terminals[1].tip
+      const end = mesh.userData.route.points.at(-1)
+      assert.ok(new Vector3(tip.x, tip.y, tip.z).distanceTo(new Vector3(end.x, end.y, end.z)) < 1e-8)
+      assertHealthyWireGeometry(mesh.geometry)
     }
   } finally { h.dispose() }
 })
 
-test('fifty terminal-adjacent segment gestures seed anchors once without changing connectivity', async () => {
-  for (const mode of ['FREE', 'ORTHOGONAL'] as const) {
-    const h = wireHarness()
+test('same snapped corner toggles after movement and obstructed surfaces retain the last valid drawing', async () => {
+  const obstacle = nativePlacement('supply', 'POWER_SUPPLY', { x: 4, y: 0, z: 0 })
+  const h = await wireHarness({ design: { ...design(), placements: [board, obstacle] } })
+  try {
+    h.manager.setZoom(250)
+    h.down(h.endpointEvent(contact('terminal:A:01')))
+    const event = h.eventAt({ x: -3.25, y: .37, z: -.845 }, { button: 2 })
+    h.down(event)
+    h.flush()
+    assert.equal(preview(h)?.userData.route.handles.length, 1)
+    h.move(h.pointer(event.clientX + 5, event.clientY))
+    h.down(h.pointer(event.clientX + 1, event.clientY, { button: 2 }))
+    h.flush()
+    assert.equal(preview(h)?.userData.route.handles.length, 0)
+    h.manager.setZoom(100)
+    h.move(h.eventAt({ x: -3, y: .37, z: 0 }, { altKey: true }))
+    h.flush()
+    const mesh = preview(h)!
+    const geometry = mesh.geometry
+    h.move(h.eventAt({ x: 4, y: 2.8, z: 0 }))
+    h.flush()
+    assert.equal(mesh.visible, true)
+    assert.equal(mesh.geometry, geometry, 'an obstructed point cannot replace the last valid route')
+  } finally { h.dispose() }
+})
+
+test('outside-board bends use the world grid and remain in place when the board moves', async () => {
+  const h = await wireHarness({ design: design() })
+  try {
+    h.down(h.endpointEvent(contact('terminal:A:01')))
+    h.down(h.eventAt({ x: 6, y: .37, z: 3 }, { button: 2 }))
+    h.down(h.endpointEvent(contact('terminal:J:08')))
+    await h.sync()
+    const point = currentVisual(h).controlPoints[0]
+    assert.equal(point.space, 'world')
+    assert.ok(Math.abs(point.position.x - 5.98) < .065)
+    assert.ok(Math.abs(point.position.z - 2.99) < .065)
+    assert.ok(Math.abs(point.position.x / .065 - Math.round(point.position.x / .065)) < 1e-8)
+    assert.ok(Math.abs(point.position.z / .065 - Math.round(point.position.z / .065)) < 1e-8)
+    const wire = renderedWire(h.design.value.jumpers![0])
+    h.design.value = { ...h.design.value, placements: [nativePlacement(board.id, 'BREADBOARD', { x: 1, y: .2, z: 2 }, 37)] }
+    await h.sync()
+    assert.deepEqual(currentVisual(h).controlPoints[0], point)
+    const handle = h.manager.wireRoute(wire)!.handles[0]
+    assert.ok(Math.hypot(handle.position.x - point.position.x, handle.position.y - point.position.y,
+      handle.position.z - point.position.z) < 1e-8)
+  } finally { h.dispose() }
+})
+
+test('wire mode reaches occupied and adjacent sockets despite the rendered segment at their edge', async () => {
+  const jumper = nativeJumper('existing', board.id, 'terminal:A:01', 'terminal:J:08', initial)
+  const h = await wireHarness({ design: design([jumper]), tool: 'select' })
+  try {
+    await selectWire(h, renderedWire(jumper))
+    h.workspace.setTool('wire')
+    await h.sync()
+    for (const name of ['terminal:A:01', 'terminal:A:02']) {
+      h.down(h.endpointEvent(contact(name)))
+      await h.sync()
+      assert.match(h.view.text(), /Select the other endpoint/)
+      assert.equal(h.captured.size, 0)
+      h.key('Escape')
+    }
+    assert.equal(h.wireRequests.length, 0)
+    assert.equal(h.edits.length, 0)
+  } finally { h.dispose() }
+})
+
+test('bend tools, route mode, cancellation and a returning drag emit only their intended native edits', async () => {
+  const jumper = nativeJumper('wire', board.id, 'terminal:A:01', 'terminal:J:08', { ...initial,
+    controlPoints: [anchor(-3.51, .5, -.845), anchor(-3.51, .5, .845)] })
+  const h = await wireHarness({ design: design([jumper]), tool: 'select' })
+  try {
+    const wire = renderedWire(jumper), endpoints = electrical(h)
+    h.manager.setZoom(250)
+    await selectWire(h, wire)
+    const editable = () => h.manager.wireRoute(wire)!
+    const center = h.eventAt(midpoint(span(editable(), segment => segment.beforeUserIndex === 0 && segment.afterUserIndex === 1)))
+    h.dispatch('onDblclick', center)
+    await h.sync()
+    assert.equal(currentVisual(h).controlPoints.length, 3)
+    h.down(h.eventAt(editable().handles[1].position))
+    h.up(h.eventAt(editable().handles[1].position))
+    h.key('Delete')
+    await h.sync()
+    assert.equal(currentVisual(h).controlPoints.length, 2)
+    h.click('Purple wire')
+    await h.sync()
+    h.click('Orthogonal 90° route mode')
+    await h.sync()
+    assert.equal(currentVisual(h).color, '#8656a8')
+    assert.equal(currentVisual(h).routeMode, 'ORTHOGONAL')
+    assert.deepEqual(electrical(h), endpoints)
+    assert.equal(h.edits.length, 4)
+    const before = h.design.value
+    const handle = editable().handles[0].position
+    const start = h.eventAt(handle, { altKey: true })
+    const end = h.eventAt({ ...handle, x: handle.x + .26 }, { altKey: true })
+    for (const result of ['Escape', 'replacement', 'return'] as const) {
+      h.down(h.eventAt(handle))
+      assert.equal(h.captured.size, 1)
+      h.move(end)
+      h.up({ ...end, pointerId: 2 })
+      assert.equal(h.captured.size, 1)
+      if (result === 'Escape') h.key('Escape')
+      if (result === 'replacement') {
+        h.design.value = { ...before }
+        await h.sync()
+        h.up(end)
+      }
+      if (result === 'return') h.up(start)
+      await h.sync()
+      assert.deepEqual(h.design.value, before)
+      assert.equal(h.captured.size, 0)
+      assert.equal(h.edits.length, 4)
+    }
+  } finally { h.dispose() }
+})
+
+for (const routeMode of ['FREE', 'ORTHOGONAL'] as const) {
+  test(`fifty ${routeMode} bend and segment gestures preserve native endpoints, anchors and healthy geometry`, async () => {
+    const jumper = nativeJumper('wire', board.id, 'terminal:A:01', 'terminal:J:08', { ...initial, routeMode, layer: 2,
+      controlPoints: [anchor(-3.25, .6, -.845), anchor(-2.99, .6, .845)] })
+    const h = await wireHarness({ design: design([jumper]), tool: 'select' })
     try {
-      const bb = h.circuit.placeModule('BREADBOARD', { x: 0, y: 0, z: 0 })
-      const wire = { source: `${bb}.contact:terminal:A:01`, destination: `${bb}.contact:terminal:J:08` }
-      h.circuit.connectEndpoints(wire.source, wire.destination, { version: 1, routeMode: mode, color: '#d8493f', thickness: .052, height: .04, controlPoints: [] })
-      h.workspace.setTool('select'); h.workspace.selectWire(wire.source, wire.destination)
-      await nextTick(); h.flush(); h.circuit.past = []
+      const wire = renderedWire(jumper), endpoints = electrical(h)
       h.manager.setZoom(250)
-      const nets = resolveElectricalNets(h.circuit.graph!).nets
-      for (let i = 0; i < 50; i++) {
-        const route=h.manager.wireRoute(wire)!,segment = (route.renderSegments??route.segments).filter(segment => segment.editable).sort((a,b)=>Math.hypot(b.end.x-b.start.x,b.end.z-b.start.z)-Math.hypot(a.end.x-a.start.x,a.end.z-a.start.z))[0]!
-        const start = { x: (segment.start.x + segment.end.x) / 2, y: (segment.start.y+segment.end.y)/2, z: (segment.start.z + segment.end.z) / 2 }
-        const end = { ...start, x: start.x + .13 + i * .003, z: start.z + .17 + i * .003 }
-        h.editor.pointerDown(h.eventAt(start)); assert.equal(h.editor.wireRouting.editing.value, true)
-        const history = h.circuit.past.length,snapshot=h.circuit.snapshot()
-        h.editor.pointerMove(h.eventAt(end, 1, 0, true)); assert.equal(h.circuit.past.length, history)
-        h.editor.pointerUp(h.eventAt(end, 1, 0, true)); await nextTick(); h.flush()
-        if(h.circuit.snapshot()===snapshot){assert.equal(h.circuit.past.length,history,'invalid clearance preview rolls back without history')}
-        else{assert.equal(h.circuit.past.length,history+1);assert.equal(readWireVisual(h.circuit.graph!.connections[0]).controlPoints.length,2)}
-        assert.deepEqual({ source: h.circuit.graph!.connections[0].source, destination: h.circuit.graph!.connections[0].destination }, wire)
-        assert.deepEqual(resolveElectricalNets(h.circuit.graph!).nets, nets)
+      await selectWire(h, wire)
+      for (let index = 0; index < 50; index++) {
+        const route = h.manager.wireRoute(wire)!
+        const position = index % 2 === 0 ? (route.renderHandles ?? route.handles)[0].position
+          : midpoint(span(route, segment => segment.beforeUserIndex === 0 && segment.afterUserIndex === 1))
+        const delta = index % 4 < 2 ? .13 : -.13
+        const end = h.eventAt({ ...position, x: position.x + delta, z: position.z + delta }, { altKey: true })
+        const before = h.design.value, commands = h.edits.length
+        h.down(h.eventAt(position))
+        assert.equal(h.captured.size, 1)
+        for (let burst = 0; burst < 3; burst++) h.move(end)
+        assert.equal(h.design.value, before)
+        assert.equal(h.edits.length, commands)
+        h.up(end)
+        await h.sync()
+        assert.equal(h.edits.length, commands + Number(h.design.value !== before))
+        assert.equal(h.captured.size, 0)
+        const saved = currentVisual(h)
+        assert.equal(saved.controlPoints.length, 2)
+        assert.ok(saved.controlPoints.every(point => Math.abs(point.position.y - .6) < 1e-8))
+        assert.equal(saved.layer, 2)
+        assert.deepEqual(electrical(h), endpoints)
         assertHealthyWireGeometry((h.manager.wires.children[0] as Mesh).geometry)
       }
+      assert.ok(h.edits.length > 0)
+      h.design.value = JSON.parse(JSON.stringify(h.design.value))
+      await h.sync()
+      assert.deepEqual(electrical(h), endpoints)
+      assertHealthyWireGeometry((h.manager.wires.children[0] as Mesh).geometry)
     } finally { h.dispose() }
-  }
-})
+  })
 
-test('same snapped corner toggles after larger screen travel and blocked surfaces retain the last valid preview', async () => {
-  const h = wireHarness()
+  test(`fifty terminal-adjacent ${routeMode} segment gestures seed anchors only once`, async () => {
+    const jumper = nativeJumper('wire', board.id, 'terminal:A:01', 'terminal:J:08', { ...initial, routeMode })
+    const h = await wireHarness({ design: design([jumper]), tool: 'select' })
+    try {
+      const wire = renderedWire(jumper), endpoints = electrical(h)
+      h.manager.setZoom(250)
+      await selectWire(h, wire)
+      for (let index = 0; index < 50; index++) {
+        const route = h.manager.wireRoute(wire)!
+        const center = midpoint(span(route, segment => segment.editable))
+        const dx = (.13 + index * .003) * (routeMode === 'FREE' ? -1 : 1)
+        const end = h.eventAt({ ...center, x: center.x + dx, z: center.z + .17 + index * .003 }, { altKey: true })
+        const commands = h.edits.length
+        h.down(h.eventAt(center))
+        assert.equal(h.captured.size, 1)
+        h.move(end)
+        assert.equal(h.edits.length, commands)
+        h.up(end)
+        await h.sync()
+        if (h.edits.length > commands) {
+          assert.equal(h.edits.length, commands + 1)
+          assert.equal(currentVisual(h).controlPoints.length, 2)
+        }
+        assert.deepEqual(electrical(h), endpoints)
+        assertHealthyWireGeometry((h.manager.wires.children[0] as Mesh).geometry)
+      }
+      assert.ok(h.edits.length > 0)
+      assert.equal(currentVisual(h).controlPoints.length, 2)
+    } finally { h.dispose() }
+  })
+}
+
+test('dragging and inserting in a displayed lane stores semantic anchors without its render offset', async () => {
+  const visual: WireVisual = { ...initial, controlPoints: [anchor(-1, .6, 0), anchor(1, .6, 0)] }
+  const jumpers = ['A', 'B'].map((row, layer) =>
+    nativeJumper(row, board.id, `terminal:${row}:01`, `terminal:${row}:63`, { ...visual, layer }))
+  const h = await wireHarness({ design: design(jumpers), tool: 'select' })
   try {
-    const bb = h.circuit.placeModule('BREADBOARD', { x: 0, y: 0, z: 0 })
-    h.circuit.placeModule('POWER_SUPPLY', { x: 4, y: 0, z: 0 }); await nextTick(); h.flush()
+    const wire = renderedWire(jumpers[0]), endpoints = electrical(h)
     h.manager.setZoom(250)
-    h.editor.connect(`${bb}.contact:terminal:A:01`)
-    const event = h.eventAt({ x: -3.25, y: .37, z: -.845 }, 1, 2)
-    h.editor.pointerDown(event); assert.equal(h.editor.wireRouting.controlPoints.value.length, 1)
-    h.editor.pointerMove(h.pointer(event.clientX + 5, event.clientY)); h.editor.pointerDown(h.pointer(event.clientX + 1, event.clientY, 1, 2))
-    assert.equal(h.editor.wireRouting.controlPoints.value.length, 0, 'same snap can toggle after traveling beyond the threshold')
-    h.manager.setZoom(100)
-    h.editor.pointerMove(h.eventAt({ x: -3, y: .37, z: 0 }, 1, 0, true)); h.flush()
-    const preview = h.manager.scene.getObjectByName('wire-drawing-preview') as Mesh, geometry = preview.geometry
-    h.editor.pointerMove(h.eventAt({ x: 4, y: 2.8, z: 0 })); h.flush()
-    assert.equal(preview.visible, true, 'an obstructed drawing plane cannot hide the source copper and entire wire')
-    assert.equal(preview.geometry, geometry)
-    assert.equal(h.editor.wireRouting.drawing.value, true)
-  } finally { h.dispose() }
-})
-
-test('lane reordering rejects crossing terminal fans atomically while preserving nets and v1 files', async () => {
-  const h = wireHarness()
-  try {
-    const wires = Array.from({ length: 3 }, (_,index) => ({ source: `${h.circuit.placeModule('DIGITAL_SWITCH', { x: -4, y: 0, z: index*.13 })}.OUT`, destination: `${h.circuit.placeModule('LED', { x: 4, y: 0, z: index*.13 })}.IN` }))
-    await nextTick(); h.flush()
-    for (const [index, wire] of wires.entries()) {
-      h.editor.connect(wire.source)
-      h.editor.wireRouting.controlPoints.value.push({space:'world',position:{x:-1,y:.6,z:0}},{space:'world',position:{x:1,y:.6,z:0}})
-      h.editor.connect(wire.destination); await nextTick(); h.flush()
-      assert.equal(readWireVisual(h.circuit.graph!.connections[index]).layer ?? 0, index)
-    }
-    const nets = resolveElectricalNets(h.circuit.graph!).nets, electrical = h.circuit.graph!.connections.map(({ source, destination }) => ({ source, destination }))
-    h.workspace.setTool('select'); h.workspace.selectWire(wires[0].source, wires[0].destination); await nextTick(); h.circuit.past = []
-    const stack = Reflect.get(h.editor.wireRouting, 'setStackLayer') as (action: 'up' | 'down' | 'top') => void
-    assert.equal(typeof stack, 'function')
-    const before=h.circuit.snapshot()
-    stack('up'); await nextTick(); assert.equal(h.circuit.snapshot(),before);assert.equal(h.circuit.past.length,0)
-    assert.match(h.workspace.editError,/clearance/)
-    assert.equal(new Set(h.circuit.graph!.connections.map(wire => readWireVisual(wire).layer ?? 0)).size, 3, 'priority swap keeps a deterministic lane order')
-    stack('down'); await nextTick(); assert.equal(readWireVisual(h.circuit.graph!.connections[0]).layer, 0)
-    stack('down'); await nextTick(); assert.equal(h.circuit.past.length, 0, 'clamped no-op creates no history')
-    stack('top'); await nextTick(); h.flush(); assert.equal(h.circuit.snapshot(),before)
-    assert.equal(h.circuit.past.length, 0)
-    const route = h.manager.wireRoute(wires[0])!, p = route.renderSegments!.filter(segment => segment.editable).sort((a, b) => Math.hypot(b.end.x - b.start.x, b.end.z - b.start.z) - Math.hypot(a.end.x - a.start.x, a.end.z - a.start.z))[0]
-    const hit = h.manager.pick(h.eventAt(p.start).clientX, h.eventAt(p.start).clientY)
-    assert.ok(hit)
-    const midpoint = { x: (p.start.x + p.end.x) / 2, y: (p.start.y + p.end.y) / 2, z: (p.start.z + p.end.z) / 2 }, pointer = h.eventAt(midpoint)
-    const top = h.manager.pick(pointer.clientX, pointer.clientY)
-    assert.equal(top?.kind, 'wire')
-    assert.equal(h.circuit.past.length, 0, 'picking the visible wire does not create a circuit command')
-    assert.deepEqual(resolveElectricalNets(h.circuit.graph!).nets, nets)
-    assert.deepEqual(h.circuit.graph!.connections.map(({ source, destination }) => ({ source, destination })), electrical)
-    const current = h.circuit.snapshot(); h.circuit.undo(); h.circuit.redo(); await nextTick(); assert.equal(h.circuit.snapshot(), current)
-    const loaded = parseCircuitFile(h.circuit.exportGraph()); assert.deepEqual(loaded.connections, h.circuit.graph!.connections)
-  } finally { h.dispose() }
-})
-
-test('fifty elevated layer bend edits preserve the stored height, constant geometry and electrical endpoints', async () => {
-  const h = wireHarness()
-  try {
-    const bb = h.circuit.placeModule('BREADBOARD', { x: 0, y: 0, z: 0 })
-    const wire = { source: `${bb}.contact:terminal:A:01`, destination: `${bb}.contact:terminal:J:08` }
-    h.circuit.connectEndpoints(wire.source, wire.destination, { version: 1, color: '#397ec6', routeMode: 'FREE', thickness: .052, height: .04, layer: 2, controlPoints: [
-      { space: 'module', moduleId: bb, position: { x: -3.25, y: .6, z: -.4 } }, { space: 'world', position: { x: -2.99, y: .65, z: .4 } },
-    ] })
-    h.workspace.setTool('select'); h.workspace.selectWire(wire.source, wire.destination); await nextTick(); h.flush(); h.circuit.past = []
-    const nets = resolveElectricalNets(h.circuit.graph!).nets
-    for (let i = 0; i < 50; i++) {
-      const start = h.manager.wireRoute(wire)!.handles[0].position, end = { ...start, x: start.x + (i % 2 ? -.065 : .065) }
-      h.editor.pointerDown(h.eventAt(start)); h.editor.pointerMove(h.eventAt(end, 1, 0, true)); h.editor.pointerUp(h.eventAt(end, 1, 0, true)); await nextTick(); h.flush()
-      const visual = readWireVisual(h.circuit.graph!.connections[0])
-      assert.ok(Math.abs(visual.controlPoints[0].position.y - .6) < 1e-8, 'XZ edit must not flatten a raised anchor or bake in layer offset')
-      assert.equal(visual.controlPoints[1].position.y, .65); assert.equal(visual.layer, 2); assert.equal(visual.controlPoints.length, 2)
-      assert.equal(h.circuit.past.length, i + 1); assert.deepEqual(resolveElectricalNets(h.circuit.graph!).nets, nets)
-      assertHealthyWireGeometry((h.manager.wires.children[0] as Mesh).geometry)
-    }
-  } finally { h.dispose() }
-})
-
-test('ninety-degree contact crossing puts the later body above without creating a junction', async () => {
-  const h = wireHarness()
-  try {
-    const bb = h.circuit.placeModule('BREADBOARD', { x: 0, y: 0, z: 0 }); await nextTick(); h.flush()
-    const wires = [{ source: `${bb}.contact:terminal:C:01`, destination: `${bb}.contact:terminal:C:12` }, { source: `${bb}.contact:terminal:A:06`, destination: `${bb}.contact:terminal:J:06` }]
-    for (const wire of wires) { h.editor.connect(wire.source); h.editor.connect(wire.destination); await nextTick(); h.flush() }
-    assert.deepEqual(h.circuit.graph!.connections.map(wire => readWireVisual(wire).layer), [0, 1])
-    const resolved = resolveElectricalNets(h.circuit.graph!)
-    assert.notEqual(resolved.endpointNetIds[wires[0].source], resolved.endpointNetIds[wires[1].source])
-    const first = h.manager.wireRoute(wires[0])!, second = h.manager.wireRoute(wires[1])!
-    assert.equal(second.terminalLeads.source!.y, first.terminalLeads.source!.y)
-    assert.ok(second.renderPoints!.some(point => point.y > .41), 'upper wire only lifts at the crossing')
-    assert.ok(second.renderPoints!.some(point => point.y === second.terminalLeads.source!.y))
-    h.workspace.setTool('select'); h.workspace.selectWire(wires[0].source, wires[0].destination); await nextTick()
-    h.editor.wireRouting.setStackLayer('top'); await nextTick()
-    assert.deepEqual(resolveElectricalNets(h.circuit.graph!), resolved)
-  } finally { h.dispose() }
-})
-
-test('manual crossing order swaps priorities atomically and derived bridges resolve the remaining ties', async () => {
-  const h = wireHarness()
-  try {
-    const bb = h.circuit.placeModule('BREADBOARD', { x: 0, y: 0, z: 0 }); await nextTick(); h.flush()
-    const wires = [
-      { source: `${bb}.contact:terminal:C:01`, destination: `${bb}.contact:terminal:C:12` },
-      { source: `${bb}.contact:terminal:H:01`, destination: `${bb}.contact:terminal:H:12` },
-      { source: `${bb}.contact:terminal:A:06`, destination: `${bb}.contact:terminal:J:06` },
-    ]
-    for (const wire of wires) { h.editor.connect(wire.source); h.editor.connect(wire.destination); await nextTick(); h.flush() }
-    const layers = () => h.circuit.graph!.connections.map(wire => readWireVisual(wire).layer ?? 0)
-    assert.deepEqual(layers(), [0, 0, 1])
-    const nets = resolveElectricalNets(h.circuit.graph!)
-    h.workspace.setTool('select'); h.workspace.selectWire(wires[0].source, wires[0].destination); await nextTick(); h.circuit.past = []
-    h.editor.wireRouting.setStackLayer('up'); await nextTick(); h.flush()
-    assert.deepEqual(layers(), [2, 0, 1], 'priority reorder preserves all other relative ordering without global heights')
-    assert.equal(h.circuit.past.length, 1); assert.deepEqual(resolveElectricalNets(h.circuit.graph!), nets)
-    h.circuit.undo(); await nextTick(); assert.deepEqual(layers(), [0, 0, 1])
-    h.circuit.redo(); await nextTick(); assert.deepEqual(layers(), [2, 0, 1])
-  } finally { h.dispose() }
-})
-
-test('dragging and inserting on a displayed bundle maps back to semantic anchors without baking in lane offsets', async () => {
-  const h = wireHarness()
-  try {
-    const bb = h.circuit.placeModule('BREADBOARD', { x: 0, y: 0, z: 0 })
-    const wires = ['A', 'B'].map(row => ({ source: `${bb}.contact:terminal:${row}:01`, destination: `${bb}.contact:terminal:${row}:63` }))
-    for (const [layer, wire] of wires.entries()) h.circuit.connectEndpoints(wire.source, wire.destination, { version: 1, color: '#397ec6', routeMode: 'FREE', thickness: .052, layer, controlPoints: [
-      { space: 'module', moduleId: bb, position: { x: -1, y: .6, z: 0 } }, { space: 'module', moduleId: bb, position: { x: 1, y: .6, z: 0 } },
-    ] })
-    h.workspace.setTool('select'); h.workspace.selectWire(wires[0].source, wires[0].destination); await nextTick(); h.flush(); h.circuit.past = []
-    h.manager.setZoom(250)
-    const nets = resolveElectricalNets(h.circuit.graph!)
+    await selectWire(h, wire)
     for (let index = 0; index < 12; index++) {
-      const before = readWireVisual(h.circuit.graph!.connections[0]), start = h.manager.wireRoute(wires[0])!.renderHandles![0].position
-      const dx = index % 2 ? -.065 : .065, end = { ...start, x: start.x + dx }
-      h.editor.pointerDown(h.eventAt(start)); assert.equal(h.editor.wireRouting.editing.value, true)
-      h.editor.pointerMove(h.eventAt(end, 1, 0, true)); h.editor.pointerUp(h.eventAt(end, 1, 0, true)); await nextTick(); h.flush()
-      const after = readWireVisual(h.circuit.graph!.connections[0])
+      const before = currentVisual(h)
+      const start = h.manager.wireRoute(wire)!.renderHandles![0].position
+      const dx = index % 2 ? -.065 : .065
+      const end = h.eventAt({ ...start, x: start.x + dx }, { altKey: true })
+      h.down(h.eventAt(start))
+      assert.equal(h.captured.size, 1)
+      h.move(end)
+      h.up(end)
+      await h.sync()
+      const after = currentVisual(h)
       assert.ok(Math.abs(after.controlPoints[0].position.x - before.controlPoints[0].position.x - dx) < 1e-8)
-      assert.ok(Math.abs(after.controlPoints[0].position.z) < 1e-8, 'lateral lane displacement must not become a saved bend')
-      assert.equal(after.controlPoints.length, 2); assert.deepEqual(resolveElectricalNets(h.circuit.graph!), nets)
+      assert.ok(Math.abs(after.controlPoints[0].position.z) < 1e-8)
+      assert.equal(after.controlPoints.length, 2)
+      assert.deepEqual(electrical(h), endpoints)
       assertHealthyWireGeometry((h.manager.wires.children[0] as Mesh).geometry)
     }
-    const route = h.manager.wireRoute(wires[0])!, span = route.renderSegments!.filter(segment => segment.beforeUserIndex === 0 && segment.afterUserIndex === 1).sort((a, b) => Math.hypot(b.end.x - b.start.x, b.end.z - b.start.z) - Math.hypot(a.end.x - a.start.x, a.end.z - a.start.z))[0]
-    const midpoint = { x: (span.start.x + span.end.x) / 2, y: .6, z: (span.start.z + span.end.z) / 2 }
-    h.editor.wireRouting.doubleClick(h.eventAt(midpoint) as unknown as MouseEvent); await nextTick(); h.flush()
-    const saved = readWireVisual(h.circuit.graph!.connections[0])
-    assert.equal(saved.controlPoints.length, 3); assert.ok(Math.abs(saved.controlPoints[1].position.z) < 1e-8)
-    assert.equal(h.circuit.past.length, 13)
-    assert.deepEqual(parseCircuitFile(h.circuit.exportGraph()).connections, h.circuit.graph!.connections)
+    const route = h.manager.wireRoute(wire)!
+    const segment = span(route, item => item.beforeUserIndex === 0 && item.afterUserIndex === 1)
+    h.dispatch('onDblclick', h.eventAt(midpoint(segment)))
+    await h.sync()
+    assert.equal(currentVisual(h).controlPoints.length, 3)
+    assert.ok(Math.abs(currentVisual(h).controlPoints[1].position.z) < 1e-8)
+    assert.equal(h.edits.length, 13)
   } finally { h.dispose() }
 })
 
-test('adding a bend on a local bridge stores its base height rather than the derived lift', async () => {
-  const h = wireHarness()
+test('orthogonal crossings lift the later jumper locally and preserve connectivity through priority and bend edits', async () => {
+  const h = await wireHarness({ design: design() })
   try {
-    const bb = h.circuit.placeModule('BREADBOARD', { x: 0, y: 0, z: 0 }); await nextTick(); h.flush()
-    const wires = [{ source: `${bb}.contact:terminal:C:01`, destination: `${bb}.contact:terminal:C:12` }, { source: `${bb}.contact:terminal:A:06`, destination: `${bb}.contact:terminal:J:06` }]
-    for (const wire of wires) { h.editor.connect(wire.source); h.editor.connect(wire.destination); await nextTick(); h.flush() }
-    h.workspace.setTool('select'); h.workspace.selectWire(wires[1].source, wires[1].destination); await nextTick(); h.flush(); h.circuit.past = []
-    const route = h.manager.wireRoute(wires[1])!, point = route.renderPoints!.reduce((highest, value) => value.y > highest.y ? value : highest)
-    h.editor.wireRouting.doubleClick(h.eventAt(point) as unknown as MouseEvent); await nextTick(); h.flush()
-    const visual = readWireVisual(h.circuit.graph!.connections[1])
-    assert.equal(visual.controlPoints.length, 1)
-    assert.ok(Math.abs(visual.controlPoints[0].position.y - route.points[1].y) < 1e-8, 'derived bridge height is never persisted')
-    assert.equal(h.circuit.past.length, 1)
+    for (const [start, end] of [['terminal:C:01', 'terminal:C:12'], ['terminal:A:06', 'terminal:J:06']]) {
+      h.down(h.endpointEvent(contact(start)))
+      h.down(h.endpointEvent(contact(end)))
+      await h.sync()
+    }
+    assert.equal(h.wireRequests.length, 2)
+    const endpoints = electrical(h)
+    assert.deepEqual(h.design.value.jumpers?.map(jumper => jumper.layer), [0, 1])
+    const wires = h.design.value.jumpers!.map(renderedWire), first = h.manager.wireRoute(wires[0])!, second = h.manager.wireRoute(wires[1])!
+    assert.equal(second.terminalLeads.source!.y, first.terminalLeads.source!.y)
+    assert.ok(second.renderPoints!.some(point => point.y > .41))
+    assert.ok(second.renderPoints!.some(point => point.y === second.terminalLeads.source!.y))
+    h.workspace.setTool('select')
+    h.manager.setZoom(250)
+    await h.sync()
+    await selectWire(h, wires[1])
+    const high = second.renderPoints!.reduce((highest, value) => value.y > highest.y ? value : highest)
+    h.dispatch('onDblclick', h.eventAt(high))
+    await h.sync()
+    assert.equal(currentVisual(h, 1).controlPoints.length, 1)
+    assert.ok(Math.abs(currentVisual(h, 1).controlPoints[0].position.y - second.points[1].y) < 1e-8)
+    await selectWire(h, wires[0])
+    h.click('Move wire above overlapping wires')
+    await h.sync()
+    assert.deepEqual(h.edits.at(-1), { kind: 'reorder_jumpers', jumpers: ['request-2', 'request-1'] })
+    assert.deepEqual(electrical(h), endpoints)
   } finally { h.dispose() }
 })
 
-test('reordering one crossing preserves the relative order of other wires in its connected conflict group', async () => {
-  const h = wireHarness()
+test('reordering a jumper preserves the relative order of other jumpers in the connected crossing group', async () => {
+  const jumpers = [
+    nativeJumper('vertical', board.id, 'terminal:A:06', 'terminal:J:06', { ...initial, layer: 1 }),
+    nativeJumper('lower', board.id, 'terminal:H:01', 'terminal:H:12', { ...initial, layer: 0 }),
+    nativeJumper('selected', board.id, 'terminal:C:01', 'terminal:C:12', { ...initial, layer: 0 }),
+  ]
+  const h = await wireHarness({ design: design(jumpers), tool: 'select' })
   try {
-    const bb = h.circuit.placeModule('BREADBOARD', { x: 0, y: 0, z: 0 })
-    const wires = [
-      { source: `${bb}.contact:terminal:A:06`, destination: `${bb}.contact:terminal:J:06` },
-      { source: `${bb}.contact:terminal:H:01`, destination: `${bb}.contact:terminal:H:12` },
-      { source: `${bb}.contact:terminal:C:01`, destination: `${bb}.contact:terminal:C:12` },
-    ]
-    for (const [index, wire] of wires.entries()) h.circuit.connectEndpoints(wire.source, wire.destination, { version: 1, color: '#397ec6', routeMode: 'FREE', thickness: .052, layer: index === 0 ? 1 : 0, controlPoints: [] })
-    h.workspace.setTool('select'); h.workspace.selectWire(wires[2].source, wires[2].destination); await nextTick(); h.flush(); h.circuit.past = []
-    const nets = resolveElectricalNets(h.circuit.graph!)
-    h.editor.wireRouting.setStackLayer('up'); await nextTick(); h.flush()
-    const priorities = h.circuit.graph!.connections.map(wire => readWireVisual(wire).layer ?? 0)
-    assert.ok(priorities[2] > priorities[0], 'selected horizontal wire moves above its crossing')
-    assert.ok(priorities[0] > priorities[1], 'the crossing must remain above its other horizontal neighbor')
-    assert.equal(h.circuit.past.length, 1); assert.deepEqual(resolveElectricalNets(h.circuit.graph!), nets)
+    const endpoints = electrical(h)
+    await selectWire(h, renderedWire(jumpers[2]))
+    h.click('Raise wire priority')
+    await h.sync()
+    assert.deepEqual(h.edits, [{ kind: 'reorder_jumpers', jumpers: ['lower', 'vertical', 'selected'] }])
+    assert.deepEqual(h.design.value.jumpers?.map(jumper => jumper.layer), [1, 0, 2])
+    assert.deepEqual(electrical(h), endpoints)
   } finally { h.dispose() }
 })

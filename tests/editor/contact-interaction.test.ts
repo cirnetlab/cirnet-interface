@@ -3,11 +3,10 @@ import assert from 'node:assert/strict'
 import { createContactInteraction } from '../../src/editor/interaction/contactInteraction'
 import { displaySegmentsFromPinEvidence } from '../../src/three/package/DisplayPinEvidence'
 import { getPartForType, physicalDescriptorForPart } from '../../src/data/partCatalog'
-import { resolveElectricalNets } from '../../src/electrical/connectivity/nets'
-import type { CircuitGraph, CircuitModule } from '../../src/types/circuit'
+import type { ComponentPose } from '../../src/types/circuit'
 
 function controller(type: string, properties: Record<string, boolean> = {}) {
-  const part = getPartForType(type)!, module: CircuitModule = { id: 'SW', type, physicalDescriptor: physicalDescriptorForPart(part), properties }
+  const part = getPartForType(type)!, module: ComponentPose = { id: 'SW', type, physicalDescriptor: physicalDescriptorForPart(part), properties }
   const commits: Record<string, boolean>[] = [], state = { document: 'D1' }
   const interaction = createContactInteraction({ module: id => id === module.id ? module : undefined, documentId: () => state.document, commit: (_id, patch) => { commits.push(patch); module.properties = { ...module.properties, ...patch } } })
   return { interaction, module, commits, state }
@@ -51,7 +50,7 @@ test('contact gestures reject unrelated controls and cannot alter a changed docu
 })
 
 test('a rejected tactile press relinquishes pointer ownership before another gesture', () => {
-  const part = getPartForType('PUSH_BUTTON_B3F1000')!, module: CircuitModule = { id: 'SW', type: part.editorType, physicalDescriptor: physicalDescriptorForPart(part), properties: { pressed: false } }
+  const part = getPartForType('PUSH_BUTTON_B3F1000')!, module: ComponentPose = { id: 'SW', type: part.editorType, physicalDescriptor: physicalDescriptorForPart(part), properties: { pressed: false } }
   let reject = true
   const interaction = createContactInteraction({ module: () => module, documentId: () => 'D', commit: (_id, patch) => { if (reject) throw Error('rejected'); module.properties = { ...module.properties, ...patch } } })
   assert.throws(() => interaction.begin(1, { id: 'SW', property: 'pressed' }), /rejected/)
@@ -63,8 +62,8 @@ test('a rejected tactile press relinquishes pointer ownership before another ges
 test('momentary cancellation releases its original draft after a document switch exactly once', () => {
   for (const finish of ['end', 'cancel'] as const) {
     const part = getPartForType('PUSH_BUTTON_B3F1000')!
-    const oldModule: CircuitModule = { id: 'SW', type: part.editorType, physicalDescriptor: physicalDescriptorForPart(part), properties: { pressed: false } }
-    const newModule = structuredClone(oldModule), drafts: Record<string, CircuitModule> = { old: oldModule, next: newModule }
+    const oldModule: ComponentPose = { id: 'SW', type: part.editorType, physicalDescriptor: physicalDescriptorForPart(part), properties: { pressed: false } }
+    const newModule = structuredClone(oldModule), drafts: Record<string, ComponentPose> = { old: oldModule, next: newModule }
     let documentId = 'old'
     const commits: string[] = [], releases: [string, string | null][] = []
     const interaction = createContactInteraction({
@@ -90,17 +89,18 @@ test('changed-document cancellation of a latching gesture never calls momentary 
   assert.equal(commits, 0); assert.equal(releases, 0); assert.equal(module.properties?.state, false)
 })
 
-test('SPDT and DIP visual controls retain their declared passive contact nets', () => {
-  const same = (graph: CircuitGraph, a: string, b: string) => { const nets = resolveElectricalNets(graph); return nets.endpointNetIds[a] === nets.endpointNetIds[b] }
+test('SPDT and DIP visual controls select the intended connections in the canonical part catalog', () => {
+  const activePins = (type: string, properties: Record<string, boolean>) => {
+    const part = getPartForType(type)!
+    return part.internalConnections!.filter(({ when }) =>
+      !when || (properties[when.property] ?? part.editor.defaults[when.property]) === when.equals
+    ).map(({ pins }) => [...pins].sort())
+  }
   for (const state of [false, true]) {
-    const { module } = controller('SLIDE_SWITCH_SS12D10', { state })
-    const graph: CircuitGraph = { schema_version: '1.2', circuit_id: 'contacts', modules: [module], connections: [] }
-    assert.equal(same(graph, 'SW.2', 'SW.1'), state); assert.equal(same(graph, 'SW.2', 'SW.3'), !state); assert.equal(same(graph, 'SW.1', 'SW.3'), false)
+    assert.deepEqual(activePins('SLIDE_SWITCH_SS12D10', { state }), [state ? ['1', '2'] : ['2', '3']])
   }
   for (let bit = 0; bit < 4; bit++) {
-    const { module } = controller('DIP_SWITCH_A6D4100', { [`position${bit}`]: true })
-    const graph: CircuitGraph = { schema_version: '1.2', circuit_id: 'contacts', modules: [module], connections: [] }
-    for (let index = 0; index < 4; index++) assert.equal(same(graph, `SW.${index + 1}`, `SW.${8 - index}`), index === bit)
+    assert.deepEqual(activePins('DIP_SWITCH_A6D4100', { [`position${bit}`]: true }), [[String(bit + 1), String(8 - bit)]])
   }
 })
 

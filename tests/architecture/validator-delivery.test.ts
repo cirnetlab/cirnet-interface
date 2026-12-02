@@ -21,11 +21,12 @@ test('production main entry does not eagerly import any complete validator regis
   assert.ok(chunks.some(chunk=>chunk.dynamicImports.length),'remaining validators must be reachable through explicit workflow loading')
 })
 
-test('cold offline authored workflows validate local configuration and assignment references without full profile preparation',async()=>{
+test('cold offline workbench validates local configuration and prepares the canonical assignment workflow on demand',async()=>{
   const outfile=resolve(process.env.CIRNET_INTERFACE_TEST_OUTPUT!, 'cold-authored-workflows.mjs')
   await build({stdin:{contents:`
     import {strict as assert} from 'node:assert'
     import {parseLab} from './src/contracts/validation'
+    import {contractsReady, prepareContracts} from './src/contracts/structural'
     import {parseAuthoringDefinition} from './src/application/assignments/authoring'
     import {buildPreRunConfiguration} from './src/application/instruments/configuration'
     import {stationFixture} from './tests/helpers/station'
@@ -34,9 +35,11 @@ test('cold offline authored workflows validate local configuration and assignmen
     parseLab('GeneratorConfiguration',{channel:1,waveform:'SINE',frequency_hz:1000,amplitude_vpp:1,offset_v:0,enabled:false})
     parseLab('TestVector',{time_ns:0,inputs:{x:1}})
     buildPreRunConfiguration({capture:{signals:[],duration_ns:1000},clock:null,generators:[],testVectors:[]},stationFixture().capabilities)
-    const graph={schema_version:'1.2',circuit_id:'reference',modules:[],connections:[]}
-    const definition={schema_version:'2.0',assignment_id:'cold-assignment',title:'Offline reference',assessment_policy:'FUNCTIONAL_ONLY',lab_endpoints:[],reference_design_graph:graph}
-    assert.equal(parseAuthoringDefinition(JSON.stringify(definition)).reference_design_graph.schema_version,'1.2')
+    const graph={schema_version:'1.3',circuit_id:'reference',provenance:{kind:'native',project_id:'demo',schematic_id:'main',manifest_sha256:'a'.repeat(64),resources:[{id:'main',kind:'schematic',sha256:'b'.repeat(64)}]},instances:[],nets:[]}
+    const definition={schema_version:'3.0',assignment_id:'cold-assignment',title:'Offline reference',assessment_policy:'FUNCTIONAL_ONLY',lab_endpoints:[],reference_design_graph:graph}
+    assert.equal(contractsReady(['AssignmentDefinitionV3','CircuitGraphV13']), false)
+    await prepareContracts(['AssignmentDefinitionV3','CircuitGraphV13'])
+    assert.deepEqual(parseAuthoringDefinition(JSON.stringify(definition)).reference_design_graph,graph)
     assert.throws(()=>parseLab('InventedUnknownContract',{}),error=>error.issues[0].code==='UNKNOWN_CONTRACT')
   `,resolveDir:process.cwd(),loader:'ts'},outfile,bundle:true,platform:'node',format:'esm',packages:'external'})
   const result=spawnSync(process.execPath,[outfile],{encoding:'utf8'})

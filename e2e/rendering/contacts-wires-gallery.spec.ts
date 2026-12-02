@@ -4,16 +4,28 @@ import { mkdir, writeFile } from 'node:fs/promises'
 import { getArtifactDirectory } from '../../scripts/utilities/artifact-paths.mjs'
 import { resolve } from 'node:path'
 import type { Camera, Mesh, MeshStandardMaterial, Object3D, WebGLRenderer, BufferGeometry } from 'three'
-import type { CircuitGraph, CircuitModule } from '../../src/types/circuit'
+import type { SceneComponent } from '../../src/three/scene/SceneContent'
+import type { WirePresentation } from '../../src/types/circuit'
 import type * as Catalog from '../../src/data/partCatalog'
 import type { solveMounting as Solver } from '../../src/electrical/mounting/mounting'
 import type { boardContactMechanics as Mechanics } from '../../src/geometry/breadboard/BreadboardMechanicalProfile'
 import type { defaultWireVisual as WireVisual } from '../../src/wires/presentation/wireVisual'
-import { exportedNativeGraph, nativeSceneEvidence, sceneReady, workspaceCanvas } from '../helpers/native-scene'
 
 type Runtime = typeof Catalog & { solveMounting: typeof Solver; boardContactMechanics: typeof Mechanics; defaultWireVisual: typeof WireVisual; WIRE_RADIAL_SEGMENTS: number }
 interface GalleryProbe { scene: Object3D; camera: Camera; frames: number; memory: { geometries: number; textures: number }; render: { calls: number; triangles: number; lines: number; points: number } }
 type GalleryCanvas = HTMLCanvasElement & { nativeSceneProbe?: GalleryProbe; galleryCutaway?: { object: Object3D; visible: boolean; mesh?: Mesh; geometry?: BufferGeometry; cut?: BufferGeometry }[] }
+interface GalleryScene { modules: SceneComponent[]; connections: WirePresentation[] }
+interface GalleryHarness {
+  setPlacements(placements: SceneComponent[], wires: WirePresentation[]): void
+  frame(): Promise<void>
+  manager: {
+    fitCircuit(): boolean
+    setViewOrientation(direction: string, animate: boolean): void
+    zoomToArea(left: number, top: number, right: number, bottom: number): boolean
+  }
+}
+type GalleryWindow = Window & { depthHarness: GalleryHarness }
+const workspaceCanvas = (page: Page) => page.getByLabel('Native depth diagnostic workspace', { exact: true })
 const directory = getArtifactDirectory('contacts-wires-gallery')
 const cases = [
   ['SLIDE', 'SLIDE_SWITCH_SS12D10', 0, -2.8], ['TACTILE', 'PUSH_BUTTON_B3F1000', 0, -1.1],
@@ -38,18 +50,23 @@ async function observeGallery(page: Page) {
       if (!value || typeof value !== 'object' || !('isWebGLRenderer' in value) || value.isWebGLRenderer !== true) return
       if (!('domElement' in value) || !(value.domElement instanceof HTMLCanvasElement) || !('render' in value) || typeof value.render !== 'function') return
       const renderer = value as unknown as WebGLRenderer, canvas = renderer.domElement as GalleryCanvas
-      if (canvas.getAttribute('aria-label') !== 'Three-dimensional circuit workspace') return
+      if (canvas.getAttribute('aria-label') !== 'Native depth diagnostic workspace') return
       const original = renderer.render.bind(renderer)
-      let trustedPointerDowns = 0, trustedContextMenus = 0
-      window.addEventListener('pointerdown', event => { if (event.target === canvas && event.isTrusted) trustedPointerDowns++ }, { capture: true })
-      window.addEventListener('contextmenu', event => { if (event.target === canvas && event.isTrusted) trustedContextMenus++ }, { capture: true })
       renderer.render = (scene, camera) => {
         original(scene, camera)
         if (!scene.getObjectByName('flexible-edit-handles')) return
-        Object.assign(canvas, { nativeSceneProbe: { scene, camera, frames: (canvas.nativeSceneProbe?.frames ?? 0) + 1, trustedPointerDowns, trustedContextMenus, memory: { ...renderer.info.memory }, render: { ...renderer.info.render } } })
+        canvas.nativeSceneProbe = { scene, camera, frames: (canvas.nativeSceneProbe?.frames ?? 0) + 1,
+          memory: { ...renderer.info.memory }, render: { ...renderer.info.render } }
       }
     })
   })
+}
+
+async function openGallery(page: Page) {
+  await page.setViewportSize({ width: 1920, height: 1080 })
+  await observeGallery(page)
+  await page.goto('/e2e/rendering/depth-harness.html?gallery')
+  await expect(page.locator('body')).toHaveAttribute('data-ready', 'true')
 }
 
 async function settle(page: Page) {
@@ -63,20 +80,24 @@ async function settle(page: Page) {
   }, { intervals: [150], timeout: 20_000 }).toBeGreaterThanOrEqual(2)
 }
 
-async function open(page: Page, graph: CircuitGraph) {
-  await page.getByLabel('Open circuit file', { exact: true }).setInputFiles({ name: 'contacts-wires-gallery.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(graph)) })
+async function open(page: Page, scene: GalleryScene) {
+  await page.evaluate(async ({ modules, connections }) => {
+    const harness = (window as unknown as GalleryWindow).depthHarness
+    harness.setPlacements(modules, connections)
+    await harness.frame()
+  }, scene)
   await expect.poll(async () => {
     const ids = await workspaceCanvas(page).evaluate(element => {
       const probe = (element as GalleryCanvas).nativeSceneProbe, ids: string[] = []
       probe?.scene.traverse(object => { if (object.userData.kind === 'module') ids.push(String(object.userData.id)) }); return ids.sort()
     })
     return ids
-  }).toEqual(graph.modules.map(module => module.id).sort())
+  }).toEqual(scene.modules.map(module => module.id).sort())
   await settle(page)
 }
 
-function fixture(api: Runtime): CircuitGraph {
-  const boards: CircuitModule[] = [{ id: 'BB1', type: 'BREADBOARD', position: { x: 0, y: 0, z: 0 } }, { id: 'BB2', type: 'BREADBOARD', position: { x: 0, y: 0, z: 3.5 } }]
+function fixture(api: Runtime): GalleryScene {
+  const boards: SceneComponent[] = [{ id: 'BB1', type: 'BREADBOARD', position: { x: 0, y: 0, z: 0 } }, { id: 'BB2', type: 'BREADBOARD', position: { x: 0, y: 0, z: 3.5 } }]
   const modules = [...boards]
   for (const [id, type, index, x] of cases) {
     const part = api.getPartForType(type)!, solution = api.solveMounting(type, { x, y: .309, z: boards[index]!.position!.z ?? 0 }, 0, modules, id)
@@ -88,13 +109,16 @@ function fixture(api: Runtime): CircuitGraph {
     ['BB1.contact:terminal:B:32', 'BB1.contact:terminal:D:41', '#d8493f', 1.5],
     ['BB2.contact:terminal:A:22', 'BB2.contact:terminal:A:25', '#3a9d58', 1.1],
   ].map(([source, destination, color, diameter]) => ({ source: String(source), destination: String(destination), metadata: { wireVisual: { ...api.defaultWireVisual(), color: String(color), thickness: Number(diameter) * api.MM_TO_WORLD } } }))
-  return { schema_version: '1.2', circuit_id: 'contacts-wires-native-gallery', metadata: { name: 'Contact and continuous-wire native gallery' }, modules, connections }
+  return { modules, connections }
 }
 
 async function orient(page: Page, view: string) {
-  const target = page.getByRole('button', { name: `View ${view}`, exact: true })
-  if (!await target.count()) { await page.getByRole('button', { name: 'Home view', exact: true }).click(); await settle(page) }
-  await target.press('Enter'); await settle(page)
+  await page.evaluate(async view => {
+    const harness = (window as unknown as GalleryWindow).depthHarness
+    harness.manager.setViewOrientation(view, false)
+    harness.manager.fitCircuit()
+    await harness.frame()
+  }, view)
 }
 
 async function targetRect(page: Page, id: string) {
@@ -131,14 +155,15 @@ async function targetRect(page: Page, id: string) {
 
 async function closeup(page: Page, id: string, view: string) {
   await orient(page, view)
-  await page.getByRole('button', { name: 'Zoom To View Entire Circuit', exact: true }).click(); await settle(page)
-  const close = page.getByRole('button', { name: 'Close Component Info', exact: true }); if (await close.isVisible()) await close.click()
   for (let pass = 0; pass < 4; pass++) {
     const rect = await targetRect(page, id); if (rect.pixels >= 360) break
-    const before = (await nativeSceneEvidence(page)).frames
-    await page.getByRole('button', { name: 'Zoom To Area', exact: true }).click()
-    await page.mouse.move(rect.x1, rect.y1); await page.mouse.down(); await page.mouse.move(rect.x2, rect.y2, { steps: 6 }); await page.mouse.up()
-    await expect.poll(async () => (await nativeSceneEvidence(page)).frames).toBeGreaterThan(before); await settle(page)
+    const moved = await page.evaluate(async ({ x1, y1, x2, y2 }) => {
+      const harness = (window as unknown as GalleryWindow).depthHarness
+      const moved = harness.manager.zoomToArea(x1, y1, x2, y2)
+      await harness.frame()
+      return moved
+    }, rect)
+    if (!moved) break
   }
   const result = await targetRect(page, id)
   expect(result.pixels, `${id} ${view} must occupy a useful native closeup`).toBeGreaterThanOrEqual(180)
@@ -161,7 +186,7 @@ async function gpu(page: Page) {
   })
 }
 
-async function nativeMeasurements(page: Page, graph: CircuitGraph, api: Runtime) {
+async function nativeMeasurements(page: Page, graph: GalleryScene, api: Runtime) {
   const expected = graph.modules.filter(module => module.mount).map(module => {
     const part = api.getPartForType(module.type)!, board = graph.modules.find(board => board.id === module.mount!.boardId)!
     return { id: module.id, boardId: board.id, bodyMm: part.package.bodyMm, standoffMm: part.package.standoffMm, section: part.package.shape!.leadSection, contacts: module.mount!.contacts.map(binding => ({ ...binding, mechanics: api.boardContactMechanics(board.type, binding.contactId) })) }
@@ -232,11 +257,13 @@ async function nativeMeasurements(page: Page, graph: CircuitGraph, api: Runtime)
 /** Diagnostic cutaway only: retain the real socket back/left walls and floor,
  * remove the front/right walls and housing, and restore all original geometry. */
 async function cutaway(page: Page, enabled: boolean) {
-  await workspaceCanvas(page).evaluate((element, enabled) => {
+  await workspaceCanvas(page).evaluate(async (element, enabled) => {
     const canvas = element as GalleryCanvas, probe = canvas.nativeSceneProbe; if (!probe) throw Error('Missing actual socket geometry.')
     if (!enabled) {
       for (const saved of canvas.galleryCutaway ?? []) { saved.object.visible = saved.visible; if (saved.mesh && saved.geometry) saved.mesh.geometry = saved.geometry; saved.cut?.dispose() }
-      delete canvas.galleryCutaway; return
+      delete canvas.galleryCutaway
+      await (window as unknown as GalleryWindow).depthHarness.frame()
+      return
     }
     canvas.galleryCutaway = []
     probe.scene.traverse(object => {
@@ -253,16 +280,16 @@ async function cutaway(page: Page, enabled: boolean) {
         } else { canvas.galleryCutaway!.push({ object: child, visible: child.visible }); child.visible = false }
       }
     })
+    await (window as unknown as GalleryWindow).depthHarness.frame()
   }, enabled)
 }
 
 test('contact and continuous-wire gallery retains native closeups, cavity evidence and stable GPU resources across ten cycles', async ({ page }, info) => {
   test.setTimeout(900_000)
   const errors: string[] = []; page.on('pageerror', error => errors.push(error.message))
-  await page.setViewportSize({ width: 1920, height: 1080 }); await observeGallery(page); await page.goto('/'); await sceneReady(page)
+  await openGallery(page)
   const api = await runtime(), graph = fixture(api), screenshots: unknown[] = []
-  await open(page, graph); await orient(page, 'TOP-FRONT-RIGHT'); await page.getByRole('button', { name: 'Zoom To View Entire Circuit', exact: true }).click(); await settle(page)
-  expect(await exportedNativeGraph(page)).toEqual(JSON.parse(JSON.stringify(graph)))
+  await open(page, graph); await orient(page, 'TOP-FRONT-RIGHT')
   const native = await nativeMeasurements(page, graph, api)
   await writeFile(resolve(directory, 'native-partial.json'), JSON.stringify(native, null, 2))
   for (const measured of native.packages) {
@@ -294,12 +321,12 @@ test('contact and continuous-wire gallery retains native closeups, cavity eviden
   }
   screenshots.push(await capture(page, info, 'gallery-before-cycles')); const before = await gpu(page), cycles: unknown[] = []
   for (let cycle = 0; cycle < 10; cycle++) {
-    const extra: CircuitModule[] = cases.map(([id, type], index) => ({ id: `CYCLE_${cycle}_${id}`, type, physicalDescriptor: api.physicalDescriptorForPart(api.getPartForType(type)!), position: { x: -9 + index * 3, y: .309, z: 6 }, properties: { ...api.getPartForType(type)!.editor.defaults } }))
+    const extra: SceneComponent[] = cases.map(([id, type], index) => ({ id: `CYCLE_${cycle}_${id}`, type, physicalDescriptor: api.physicalDescriptorForPart(api.getPartForType(type)!), position: { x: -9 + index * 3, y: .309, z: 6 }, properties: { ...api.getPartForType(type)!.editor.defaults } }))
     extra.push({ id: `LABEL_CYCLE_${cycle}`, type: 'LABEL', position: { x: 0, y: .33 + .15 * api.MM_TO_WORLD, z: -.5 }, properties: { version: 1, text: `Nhãn ${cycle + 1}\nĐiện áp 5 V`, fontSizeMm: 3, textColor: '#20252A', backgroundColor: '#FAFAF7', paddingMm: 1, boardId: 'BB1' } })
-    await open(page, { schema_version: '1.2', circuit_id: graph.circuit_id, metadata: graph.metadata, modules: [...graph.modules, ...extra], connections: graph.connections })
-    await page.getByRole('button', { name: 'Zoom To View Entire Circuit', exact: true }).click(); await settle(page); const created = await gpu(page)
+    await open(page, { modules: [...graph.modules, ...extra], connections: graph.connections })
+    await orient(page, 'TOP-FRONT-RIGHT'); const created = await gpu(page)
     expect(created.memory.geometries).toBeGreaterThan(before.memory.geometries)
-    await open(page, graph); await orient(page, 'TOP-FRONT-RIGHT'); await page.getByRole('button', { name: 'Zoom To View Entire Circuit', exact: true }).click(); await settle(page); const removed = await gpu(page)
+    await open(page, graph); await orient(page, 'TOP-FRONT-RIGHT'); const removed = await gpu(page)
     expect(removed.memory, `GPU memory after native add/remove cycle ${cycle + 1}`).toEqual(before.memory)
     expect(removed.render.calls, `same-scene draw calls after cycle ${cycle + 1}`).toBe(before.render.calls)
     cycles.push({ cycle: cycle + 1, created, removed })
@@ -319,9 +346,10 @@ test('contact and continuous-wire gallery retains native closeups, cavity eviden
     const terminalFraming = await closeup(page, 'WIRE-END', 'TOP-FRONT-RIGHT'); screenshots.push({ ...await capture(page, info, 'wire-terminal-tip-floor-and-insulation-annulus'), framing: terminalFraming })
   }
   finally { await cutaway(page, false) }
-  await orient(page, 'TOP-FRONT-RIGHT'); await page.getByRole('button', { name: 'Zoom To View Entire Circuit', exact: true }).click(); await settle(page)
+  await orient(page, 'TOP-FRONT-RIGHT')
   expect((await gpu(page)).memory).toEqual(before.memory)
-  expect(await exportedNativeGraph(page)).toEqual(JSON.parse(JSON.stringify(graph))); expect((await nativeSceneEvidence(page)).handles).toBe(false); expect(errors).toEqual([])
+  expect((await nativeMeasurements(page, graph, api)).wires).toEqual(native.wires)
+  expect(errors).toEqual([])
   const report = JSON.stringify({ baselineKind: 'warm-current-scene-before-and-after-ten-add-remove-cycles; not a historical-renderer comparison', native, gpu: { before, after, cycles }, screenshots, graph }, null, 2)
   await writeFile(resolve(directory, 'native-evidence.json'), report); await info.attach('contacts-wires-native-evidence', { body: Buffer.from(report), contentType: 'application/json' })
 })
@@ -329,7 +357,7 @@ test('contact and continuous-wire gallery retains native closeups, cavity eviden
 test('native display face closeups retain real OFF diffusers and package bounds', async ({ page }, info) => {
   test.setTimeout(240_000)
   const errors: string[] = []; page.on('pageerror', error => errors.push(error.message))
-  await page.setViewportSize({ width: 1920, height: 1080 }); await observeGallery(page); await page.goto('/'); await sceneReady(page)
+  await openGallery(page)
   const api = await runtime(), graph = fixture(api), screenshots: unknown[] = []
   await open(page, graph)
   const native = await nativeMeasurements(page, graph, api)
@@ -346,7 +374,8 @@ test('native display face closeups retain real OFF diffusers and package bounds'
     const framing = await closeup(page, 'WIRE-END', 'TOP-FRONT-RIGHT')
     screenshots.push({ ...await capture(page, info, 'wire-terminal-unoccluded-native-final'), framing })
   } finally { await cutaway(page, false) }
-  expect(await exportedNativeGraph(page)).toEqual(JSON.parse(JSON.stringify(graph))); expect(errors).toEqual([])
+  expect((await nativeMeasurements(page, graph, api)).packages).toEqual(native.packages)
+  expect(errors).toEqual([])
   const report = JSON.stringify({ native, screenshots, graph }, null, 2)
   await writeFile(resolve(directory, 'display-face-native-evidence.json'), report)
   await info.attach('native-display-face-evidence', { body: Buffer.from(report), contentType: 'application/json' })

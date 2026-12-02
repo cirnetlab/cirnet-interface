@@ -1,35 +1,37 @@
-import {test} from 'node:test'
+import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import {createSceneManager} from '../../src/three/scene/SceneManager'
-import fixtures from '@cirnet/contracts/fixtures/flexible-mounting-parity.json' with { type: 'json' }
-import type {CircuitGraph} from '../../src/types/circuit'
+import { Box3, Vector3 } from 'three'
+import { createSceneManager } from '../../src/three/scene/SceneManager'
+import { getPartForModule, getPartForType } from '../../src/data/partCatalog'
+import { resolveFlexibleGeometry, solveFlexibleMount } from '../../src/electrical/mounting/flexibleGeometry'
+import type { ComponentPose } from '../../src/types/circuit'
 import legacy from '@cirnet/contracts/fixtures/component-mechanics-legacy.json' with { type: 'json' }
-import * as document from '../../src/domain/document/editorDocument'
-import {previewComponentGeometry} from '../../src/domain/document/graphCommands'
-import {Box3,Vector3} from 'three'
 
-test('selected historical flexible assemblies expose only endpoint handles, with no old body-pose hit targets',()=>{
- const manager=createSceneManager({renderer:{setSize(){},render(){},dispose(){}},requestFrame:()=>1,cancelFrame(){}})
- try{
-  manager.resize(1000,700);const graph=structuredClone(fixtures.cases.find(f=>f.valid)!.graph) as CircuitGraph
-  manager.syncScene(graph.modules, graph.connections);const module=graph.modules.find(m=>m.mount)!;manager.highlight(module.id)
-  const center=manager.models.get(module.id)!.position.clone();manager.camera.position.copy(center).add({x:0,y:3,z:3});manager.camera.lookAt(center);manager.camera.updateMatrixWorld()
-  manager.flexibleHandlePosition('pin-0')
-  const handles=manager.scene.getObjectByName('flexible-edit-handles')!
-  assert.deepEqual(handles.children.map(marker=>marker.userData.flexibleHandle),['pin-0','pin-1'])
-  for(const marker of handles.children){const point=manager.project(marker.position);assert.match(manager.pickFlexibleHandle(point.x,point.y)?.handle??'',/^pin-[01]$/)}
- }finally{manager.dispose()}
-})
-
-test('historical descriptor preview, cancellation and undo reconstruct body dimensions together with its leads',()=>{
- const graph=structuredClone(legacy) as CircuitGraph,state=document.createEditorDocumentState();document.importGraph(state,'legacy',graph)
- const preview=previewComponentGeometry(state,'R'),next={...graph,schema_version:'1.2' as const,modules:graph.modules.map(module=>module.id==='R'?preview:module)}
- const manager=createSceneManager({renderer:{setSize(){},render(){},dispose(){}},requestFrame:()=>1,cancelFrame(){}})
- const bodySize=()=>new Box3().setFromObject(manager.models.get('R')!.getObjectByName('flexible-rigid-body')!).getSize(new Vector3()).toArray()
- try{
-  manager.syncScene(graph.modules, graph.connections);const original=manager.models.get('R'),before=bodySize()
-  manager.syncScene(next.modules, next.connections);const compact=manager.models.get('R');assert.notEqual(compact,original,'a changed package reconstructs the body rather than recoloring old dimensions');const after=bodySize();assert.notDeepEqual(after,before)
-  manager.syncScene(graph.modules, graph.connections);assert.notEqual(manager.models.get('R'),compact);assert.deepEqual(bodySize(),before,'cancel/Undo restores the original descriptor dimensions')
-  manager.syncScene(next.modules, next.connections);assert.deepEqual(bodySize(),after,'apply/Redo restores the previewed descriptor dimensions')
- }finally{manager.dispose()}
+test('the native scene reconciles sealed flexible dimensions with the exact package and routed leads', () => {
+  const [board, resistor] = structuredClone(legacy.modules) as ComponentPose[]
+  const historical = getPartForModule(resistor)!, current = getPartForType(resistor.type)!
+  const [first, second] = resistor.mount!.contacts
+  const fit = solveFlexibleMount(resistor.type, board.id, first.contactId, second.contactId, [board, resistor], { activeId: resistor.id })
+  assert.ok(fit.valid && fit.geometry, fit.reason)
+  const oldGeometry = resolveFlexibleGeometry(resistor, historical, board)
+  const manager = createSceneManager({ renderer: { setSize() {}, render() {}, dispose() {} }, requestFrame: () => 1, cancelFrame() {} })
+  const root = manager.scene.getObjectByName('native-assembly')!
+  const placed = { id: resistor.id, type: resistor.type, position: [0, 0, 0] as const }
+  const show = (part: typeof historical, flexible: typeof oldGeometry) =>
+    manager.showAssemblyPlacements([{ ...placed, part, flexible: { part, geometry: flexible } }], [resistor.id])
+  const bodySize = () => new Box3().setFromObject(root.children[0]!.getObjectByName('flexible-rigid-body')!).getSize(new Vector3()).toArray()
+  try {
+    show(historical, oldGeometry)
+    const original = root.children[0], before = bodySize()
+    show(current, fit.geometry)
+    const compact = root.children[0], after = bodySize()
+    assert.notEqual(compact, original)
+    assert.notDeepEqual(after, before)
+    show(historical, oldGeometry)
+    assert.notEqual(root.children[0], compact)
+    assert.deepEqual(bodySize(), before)
+    show(current, fit.geometry)
+    assert.deepEqual(bodySize(), after)
+    assert.deepEqual(fit.mount?.contacts, resistor.mount!.contacts)
+  } finally { manager.dispose() }
 })

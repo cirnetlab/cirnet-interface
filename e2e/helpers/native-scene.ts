@@ -1,11 +1,9 @@
 import {createRequire} from 'node:module'
 const require=createRequire(import.meta.url)
-import { fileCommand } from './workbench-ui'
 import { expect, type Page } from '@playwright/test'
 import type { Camera, Object3D, WebGLRenderer, Mesh } from 'three'
 import { readFileSync } from 'node:fs'
 import type { BreadboardTopology } from '../../src/electrical/connectivity/BreadboardTopology'
-import { parseStructural } from '../../src/contracts/structural'
 
 interface NativeSceneProbe { scene: Object3D; camera: Camera; frames: number; trustedPointerDowns: number; trustedContextMenus: number;memory:{geometries:number;textures:number}; target?: number[] }
 type ProbedCanvas = HTMLCanvasElement & { nativeSceneProbe?: NativeSceneProbe }
@@ -196,14 +194,4 @@ export async function nativeShellEvidence(page: Page) {
       graphics: { dpr: devicePixelRatio, drawingBuffer: [canvas.width, canvas.height], depthBits: gl?.getParameter(gl.DEPTH_BITS) },
       globalListeners: (window as unknown as { nativeGlobalListenerCounts: () => Record<string, number> }).nativeGlobalListenerCounts() }
   })
-}
-
-export async function exportedNativeGraph(page: Page) {
-  const pending = page.waitForEvent('download')
-  await fileCommand(page, 'Export')
-  const stream = await (await pending).createReadStream()
-  if (!stream) throw new Error('The circuit JSON download is unavailable.')
-  const chunks: Buffer[] = []
-  for await (const chunk of stream) chunks.push(Buffer.from(chunk))
-  return parseStructural('AnySupportedCircuitGraph', JSON.parse(Buffer.concat(chunks).toString('utf8')))
 }

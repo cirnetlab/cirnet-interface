@@ -1,10 +1,10 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Request } from '@playwright/test'
 import { nativeShellEvidence, observeNativeScene, projectAssemblyBody, projectAssemblyJumper, projectContact, sceneReady } from '../helpers/native-scene'
 
 test('native assembly mounts, reanchors, undoes and reopens exact catalog contacts', async ({ page }) => {
   const token = process.env.CIRNET_E2E_NATIVE_PROJECT_TOKEN
   test.skip(!token || !process.env.CIRNET_E2E_STANDARD_CATALOG, 'Requires a native helper with the selected standard catalog')
-  test.setTimeout(210_000)
+  test.setTimeout(250_000)
   page.setDefaultTimeout(12_000)
   await observeNativeScene(page)
   await page.goto('/')
@@ -98,8 +98,16 @@ test('native assembly mounts, reanchors, undoes and reopens exact catalog contac
   await expect(terminal).toHaveText(['terminal_cA_c02', 'terminal_cA_c05'])
   await workbench.getByRole('button', { name: 'Undo native edit' }).click()
   await expect(terminal).toHaveText(['terminal_cA_c01', 'terminal_cA_c04'])
-
+  const refreshedPlacements = page.waitForResponse(response => response.url().endsWith(':18173/project') &&
+    response.request().method() === 'POST' && response.request().postDataJSON().action === 'project')
   await readPlacements.click()
+  expect((await refreshedPlacements).status()).toBe(200)
+  await expect(readPlacements).toBeEnabled()
+  const beforeRigidTurn = await contents.inputValue()
+  await viewport.press('r')
+  await expect(assembly.getByRole('alert')).toHaveText('The mounted transform must land every terminal on exact board contacts.')
+  await expect(contents).toHaveValue(beforeRigidTurn)
+
   await assembly.getByRole('combobox', { name: 'Second terminal contact', exact: true }).selectOption('terminal_cA_c06')
   await assembly.getByRole('button', { name: 'Reanchor flexible leads' }).click()
   await expect(terminal).toHaveText(['terminal_cA_c02', 'terminal_cA_c06'])
@@ -109,9 +117,26 @@ test('native assembly mounts, reanchors, undoes and reopens exact catalog contac
   expect(mount).toMatchObject({ instance: mountedInstance, mode: 'flexible' })
   expect(mount.leads).toHaveLength(2)
   await viewport.scrollIntoViewIfNeeded()
+  await viewport.press('ArrowRight')
+  await expect(terminal).toHaveText(['terminal_cA_c06', 'terminal_cA_c10'])
+  const shiftedMount = await contents.inputValue()
+  await viewport.press('Shift+r')
+  await expect(terminal).toHaveText(['terminal_cA_c10', 'terminal_cA_c06'])
+  await workbench.getByRole('button', { name: 'Undo native edit' }).click()
+  await expect(contents).toHaveValue(shiftedMount)
+  await workbench.getByRole('button', { name: 'Undo native edit' }).click()
+  await expect(contents).toHaveValue(bytes)
+  await viewport.scrollIntoViewIfNeeded()
   await sceneReady(page)
   const bodyPoint = await projectAssemblyBody(page, mountedInstance)
   const viewportBounds = (await viewport.boundingBox())!
+  const releaseRequests: { instance: string; translation_mm: number[]; rotation_xyzw: number[]; scale: number[] }[] = []
+  const recordRelease = (request: Request) => {
+    if (!request.url().endsWith(':18173/project') || request.method() !== 'POST') return
+    const body = request.postDataJSON()
+    if (body.edit?.kind === 'release_mount') releaseRequests.push(body.edit)
+  }
+  page.on('request', recordRelease)
   const release = page.waitForResponse(response => new URL(response.url()).port === '18173' &&
     response.request().method() === 'POST' && response.request().postDataJSON().edit?.kind === 'release_mount')
   await page.mouse.move(bodyPoint.x, bodyPoint.y)
@@ -123,6 +148,18 @@ test('native assembly mounts, reanchors, undoes and reopens exact catalog contac
     const assembly = JSON.parse(await contents.inputValue()).payload
     return assembly.mounts.some((entry: { instance: string }) => entry.instance === mountedInstance)
   }).toBe(false)
+  page.off('request', recordRelease)
+  expect(releaseRequests).toHaveLength(1)
+  const [released] = releaseRequests
+  expect(released.instance).toBe(mountedInstance)
+  const detachedBytes = await contents.inputValue()
+  const detached = JSON.parse(detachedBytes).payload.assembly.instances.find((item: { id: string }) => item.id === mountedInstance)
+  expect(detached).not.toHaveProperty('parent')
+  expect(detached.transform).toMatchObject({ translation_mm: released.translation_mm, rotation_xyzw: released.rotation_xyzw, scale: released.scale })
+  await workbench.getByRole('button', { name: 'Undo native edit' }).click()
+  await expect(contents).toHaveValue(bytes)
+  await workbench.getByRole('button', { name: 'Redo native edit' }).click()
+  await expect(contents).toHaveValue(detachedBytes)
   await workbench.getByRole('button', { name: 'Undo native edit' }).click()
   await expect(contents).toHaveValue(bytes)
 
@@ -353,15 +390,19 @@ test('native assembly mounts, reanchors, undoes and reopens exact catalog contac
   expect(scope.name).toBe('Oscilloscope')
   expect(scope).not.toHaveProperty('component')
   expect(scope).not.toHaveProperty('schematic')
-  const instrumentProjection = page.waitForResponse(response => new URL(response.url()).port === '18173' &&
-    response.request().method() === 'POST' && response.request().postDataJSON().action === 'project')
+  const instrumentProjection = page.waitForRequest(request => request.url().endsWith(':18173/project') &&
+    request.method() === 'POST' && request.postDataJSON().action === 'project')
   await workbench.getByRole('button', { name: 'Generate CircuitGraph 1.3' }).click()
-  const result = await instrumentProjection
+  const projectedRequest = await instrumentProjection
+  await expect(workbench.getByText('Projection ready for validation and saving.', { exact: true })).toBeVisible()
+  const result = await page.request.post(projectedRequest.url(), {
+    headers: { Origin: new URL(page.url()).origin, Authorization: 'Bearer ' + token },
+    data: projectedRequest.postDataJSON(),
+  })
   expect(result.status()).toBe(200)
   const exchange = JSON.parse((await result.json()).graph)
   expect(exchange.instances.some((instance: { id: string }) => instance.id === scope.id)).toBe(false)
   expect(exchange.physical.instances.find((instance: { id: string }) => instance.id === scope.id)).not.toHaveProperty('component')
-  await expect(workbench.getByText('Projection ready for validation and saving.', { exact: true })).toBeVisible()
   await workbench.getByRole('button', { name: 'Undo native edit' }).click()
   await expect(contents).toHaveValue(beforeInstruments)
 

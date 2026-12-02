@@ -43,3 +43,23 @@ export function discardNativeDraft(scope: string, id: string, documentRevision: 
   return storage.update(rows => rows.filter(row => !nativeDraft(row) ||
     !key(row, scope, id) || row.documentRevision !== documentRevision || row.contents !== contents))
 }
+
+export async function transferNativeGuestDrafts(source: string, recipient: string) {
+  const result = { moved: 0, conflicts: 0 }
+  if (!source || !recipient || source === recipient) return result
+  await storage.update(rows => rows.map(row => {
+    if (!nativeDraft(row)) return row
+    let scope: unknown
+    try { scope = JSON.parse(row.principalId) } catch { return row }
+    if (!Array.isArray(scope) || scope.length !== 3 || scope[0] !== source ||
+        typeof scope[1] !== 'string' || typeof scope[2] !== 'string') return row
+    const target = JSON.stringify([recipient, scope[1], scope[2]])
+    if (rows.some(existing => nativeDraft(existing) && key(existing, target, row.draftId))) {
+      result.conflicts++
+      return row
+    }
+    result.moved++
+    return { ...row, principalId: target }
+  }))
+  return result
+}

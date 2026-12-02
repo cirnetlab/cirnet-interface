@@ -75,6 +75,14 @@ export type NativePhysicalEndpoint =
   | { kind: 'port'; instance: string; port: string }
   | { kind: 'contact'; board: string; contact: string }
 
+export interface NativeAssemblyCopy {
+  kind: 'copy_assembly_selection'
+  schematic?: string
+  instances: { source: string; instance: string }[]
+  links: { link: { id: string; start: NativePhysicalEndpoint; end: NativePhysicalEndpoint }; route?: NativeJumperRoute }[]
+  delta_mm: Position3
+}
+
 export interface NativeBoardChoice {
   library: string
   board: string
@@ -112,6 +120,7 @@ type NativeComponentPlacement = Pick<NativeComponentVariant, 'library' | 'compon
 }
 
 export type DesignEdit =
+  | NativeAssemblyCopy
   | { kind: 'move_symbol'; instance: string; placement: string; delta_nm: [number, number] }
   | { kind: 'connect_points'; start: string; end: string; wire: string }
   | { kind: 'set_annotation'; id: string; sheet: string; position_nm: [number, number]; text: string }

@@ -482,6 +482,12 @@ export function createSceneManager({ renderer, canvas, onBeforeRender, onRender,
       scene.updateMatrixWorld(true)
       return assembly.pickSupplyControl(raycaster, ignored)
     },
+    pickAssemblyContactControl(x: number, y: number) {
+      if (!validPointer(x, y)) return
+      ray(x, y)
+      scene.updateMatrixWorld(true)
+      return assembly.pickContactControl(raycaster, ignored)
+    },
     previewAssemblySupplyControl(id: string, control: SupplyControl, value: number | boolean) {
       if (!disposed && assembly.previewSupplyControl(id, control, value)) schedule()
     },
@@ -854,7 +860,7 @@ export function createSceneManager({ renderer, canvas, onBeforeRender, onRender,
     wireSupportModule(x: number, y: number): SceneComponent | null {
       if (!validPointer(x, y)) return null
       scene.updateMatrixWorld(true)
-      const hit = contentHit(x, y), owner = hit && pickOwner(hit.object), module = owner && modulePose(owner.userData.id)
+      const hit = contentHit(x, y), owner = hit && pickOwner(hit.object), module = owner && routeContext.modulePose(owner.userData.id)
       return module && getBreadboardTopology(module.type) ? module : null
     },
     wireRoutingPoint(x: number, y: number, frameModuleId: string | null, visual: WireVisual, elevation?: number): Point3 | null {

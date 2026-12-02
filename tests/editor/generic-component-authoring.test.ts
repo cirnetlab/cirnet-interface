@@ -6,9 +6,9 @@ import { normalizeComponentProperties } from '../../src/data/componentProperties
 import { getPartForType } from '../../src/data/partCatalog'
 import { validateProperties } from '../../src/data/editorCatalog'
 import { ribbonGroups } from '../../src/data/ribbon'
-import { useCircuitStore } from '../../src/stores/documents/circuit'
 import { useWorkspaceStore } from '../../src/stores/workbench/workspace'
-import { useUiStore } from '../../src/stores/workbench/ui'
+import type { DesignEdit, NativeComponentVariant, NativeSchematic } from '../../src/components/workbench/execution/nativeDesign'
+import { mountProjectView } from '../application/nativeRecoveryFixtures'
 import { loadSfc, mountSfc, dispatch } from '../helpers/vueSfc'
 
 test('generic enum/color design values are validated without coercing or removing unknown metadata', () => {
@@ -31,24 +31,6 @@ test('normal palette exposes independent ceramic and electrolytic capacitors whi
   assert.deepEqual(ribbonGroups.find(group => group.id === 'active')!.items.map(item => item.name), ['Transistor', 'Diode', 'Zener Diode'])
   assert.deepEqual(ribbonGroups.find(group => group.id === 'output')!.items.map(item => item.name), ['LED', 'Buzzer'])
   assert.ok(ribbonGroups.find(group => group.id === 'logic')!.items.some(item => item.type === 'SN74HC08N'))
-})
-
-test('Component Info exposes validated draft properties before creating any instance or undo entry', async () => {
-  const pinia = createPinia(); setActivePinia(pinia)
-  const circuit = useCircuitStore(), workspace = useWorkspaceStore(), ui = useUiStore()
-  circuit.createDraft(); circuit.past = []
-  workspace.armPlacement('GENERIC_RESISTOR'); ui.openWindow('component-info', { activate: false })
-  const view = mountSfc(await loadSfc('components/editor/ComponentInfoWindow.vue'), pinia)
-  try {
-    assert.ok(view.find('input', 'aria-label', 'Resistance'), 'draft form opens before placement')
-    dispatch(view.find('input', 'aria-label', 'Resistance'), 'onInput', '4.7')
-    dispatch(view.find('select', 'aria-label', 'Resistance unit'), 'onChange', 'kΩ')
-    dispatch(view.find('button', 'aria-label', 'Update component properties'), 'onClick'); await nextTick()
-    assert.equal(workspace.placementProperties?.resistanceOhms, 4700)
-    assert.equal(circuit.graph!.modules.length, 0); assert.equal(circuit.past.length, 0)
-    assert.equal(view.find('button', 'aria-label', 'Edit leads'), undefined)
-    assert.equal(view.all().filter(node => node.tag === 'button' && node.text === 'Update').length, 1)
-  } finally { view.app.unmount() }
 })
 
 test('capacitor value updates preserve the armed family, placement epoch and selected anchor', () => {
@@ -86,48 +68,36 @@ test('untouched long-precision resistor Update preserves the exact SI number', a
   } finally { view.app.unmount() }
 })
 
-test('all generic draft forms update SI values without converting capacitor families or creating an instance', async () => {
-  const component = await loadSfc('components/editor/ComponentInfoWindow.vue')
-  for (const scenario of [
-    { type: 'GENERIC_CAPACITOR', input: 'Capacitance', value: '22', unitLabel: 'Capacitance unit', unit: 'µF', expected: { capacitanceFarads: 22e-6, capacitorType: 'CERAMIC' } },
-    { type: 'GENERIC_CAPACITOR_ELECTROLYTIC', input: 'Capacitance', value: '47', unitLabel: 'Capacitance unit', unit: 'µF', expected: { capacitanceFarads: 47e-6, capacitorType: 'ELECTROLYTIC' } },
-    { type: 'GENERIC_DIODE', input: 'Forward voltage', value: '.65', expected: { forwardVoltageVolts: .65 } },
-    { type: 'GENERIC_ZENER_DIODE', input: 'Zener voltage', value: '6.2', expected: { zenerVoltageVolts: 6.2 } },
-    { type: 'GENERIC_LED', input: 'Max current', value: '15', unitLabel: 'Max current unit', unit: 'mA', swatch: 'Blue LED', expected: { maxCurrentAmps: .015, color: '#3a78dc' } },
-    { type: 'GENERIC_BUZZER', select: 'Type', option: 'ACTIVE', expected: { buzzerType: 'ACTIVE' } },
-    { type: 'GENERIC_BJT', select: 'Type', option: 'PNP', expected: { transistorType: 'PNP' } },
-  ]) {
-    const pinia = createPinia(); setActivePinia(pinia)
-    const workspace = useWorkspaceStore(), circuit = useCircuitStore(), ui = useUiStore()
-    circuit.createDraft(); circuit.past = []; workspace.armPlacement(scenario.type, { custom: { retained: true } }); ui.openWindow('component-info', { activate: false })
-    const epoch = workspace.placementEpoch, view = mountSfc(component, pinia)
+test('native catalog requests select distinct ceramic and electrolytic variants and place only on confirmation', async () => {
+  const design: NativeSchematic = { kind: 'schematic', sheets: [{ id: 'main', name: 'Main' }], symbols: [], points: [], wires: [] }
+  const variants: NativeComponentVariant[] = ['GENERIC_CAPACITOR', 'GENERIC_CAPACITOR_ELECTROLYTIC'].map(type => ({
+    library: 'parts', component: type, revision: 'r2', variant: 'compact', catalog_type: type,
+    name: type, library_name: 'Parts', inputs: [], controls: [],
+  }))
+  const component = await loadSfc('components/workbench/execution/NativeSchematicEditor.vue')
+  for (const selected of variants) {
+    const edits: DesignEdit[] = []
+    const view = mountProjectView(component, createPinia(), {
+      design, variants, disabled: false, requestedPart: { type: selected.catalog_type },
+      onEdit: (edit: DesignEdit) => edits.push(edit),
+    })
     try {
-      if (scenario.input) dispatch(view.find('input', 'aria-label', scenario.input), 'onInput', scenario.value)
-      if (scenario.unitLabel) dispatch(view.find('select', 'aria-label', scenario.unitLabel), 'onChange', scenario.unit)
-      if (scenario.select) dispatch(view.find('select', 'aria-label', scenario.select), 'onChange', scenario.option)
-      if (scenario.swatch) dispatch(view.find('button', 'aria-label', scenario.swatch), 'onClick')
-      if (scenario.type.startsWith('GENERIC_CAPACITOR')) assert.equal(view.find('select', 'aria-label', 'Type'), undefined)
-      dispatch(view.find('button', 'aria-label', 'Update component properties'), 'onClick'); await nextTick()
-      for (const [key, value] of Object.entries(scenario.expected)) assert.equal(workspace.placementProperties?.[key], value, `${scenario.type}.${key}`)
-      assert.deepEqual(workspace.placementProperties?.custom, { retained: true })
-      assert.equal(workspace.placementType, scenario.type); assert.equal(workspace.placementEpoch, epoch)
-      assert.equal(circuit.graph!.modules.length, 0); assert.equal(circuit.past.length, 0)
-      assert.equal(view.text().includes('Mounted on'), false); assert.equal(view.text().includes('INFORMATION'), false)
-      assert.equal(view.find('button', 'aria-label', 'Edit leads'), undefined)
+      await nextTick()
+      const place = view.button('Place on sheet')
+      assert.equal(place?.props.disabled, false)
+      assert.deepEqual(edits.slice(), [])
+      dispatch(place!, 'onClick')
+      const [edit] = edits
+      assert.equal(edits.length, 1)
+      assert.equal(edit.kind, 'place_component')
+      if (edit.kind === 'place_component') {
+        assert.equal(edit.placement.component, selected.component)
+        assert.equal(edit.placement.revision, 'r2')
+        assert.equal(edit.placement.variant, 'compact')
+        assert.equal(edit.placement.sheet, 'main')
+        assert.equal(edit.placement.reference, 'U1')
+      }
+      assert.deepEqual(design.symbols, [])
     } finally { view.app.unmount() }
   }
-})
-
-test('Inspector Add arms an editable draft without creating an origin module or history entry', async () => {
-  const pinia = createPinia(); setActivePinia(pinia)
-  const circuit = useCircuitStore(), workspace = useWorkspaceStore(), ui = useUiStore()
-  circuit.createDraft(); circuit.past = []
-  const view = mountSfc(await loadSfc('components/editor/InspectorWindow.vue'), pinia)
-  try {
-    const add = view.all().find(node => node.tag === 'button' && node.text === 'Add component')!
-    dispatch(add, 'onClick'); await nextTick()
-    assert.equal(workspace.placementType, 'GENERIC_RESISTOR')
-    assert.equal(ui.windows.find(window => window.kind === 'component-info')?.open, true)
-    assert.equal(circuit.graph!.modules.length, 0); assert.equal(circuit.past.length, 0)
-  } finally { view.app.unmount() }
 })

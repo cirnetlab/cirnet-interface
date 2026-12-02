@@ -5,6 +5,7 @@ import { createPinia } from 'pinia'
 import { dispatch, loadSfc } from '../helpers/vueSfc'
 import { mockBrowserFetch, nativeTarget, projection } from './nativeProjectFixtures'
 import { flushProjectView, memoryRecovery, mountProjectView } from './nativeRecoveryFixtures'
+import { keepNativeDraft, readNativeDraft, transferNativeGuestDrafts } from '../../src/services/recovery/nativeDrafts'
 
 test('native Project Manager restores authored bytes explicitly, saves the exact basis and fences stale drafts', async context => {
   const fixture = await readFile('e2e/lab/fixtures/native-and/schematic.cirsch', 'utf8')
@@ -112,4 +113,23 @@ test('native Project Manager restores authored bytes explicitly, saves the exact
   } finally {
     view.app.unmount()
   }
+})
+
+test('native guest transfer retains exact bytes and revisions without overwriting a conflicting account draft', async context => {
+  memoryRecovery(context)
+  const scope = (actor: string, folder = 'local-root') => JSON.stringify([actor, folder, 'project'])
+  const guest = scope('guest-session'), recipient = scope('account'), other = scope('other-guest')
+  const revision = 'a'.repeat(64)
+  await keepNativeDraft(guest, 'schematic', revision, 'exact draft\n')
+  await keepNativeDraft(guest, 'assembly', revision, 'guest assembly')
+  await keepNativeDraft(recipient, 'assembly', revision, 'account assembly')
+  await keepNativeDraft(other, 'schematic', revision, 'unrelated draft')
+
+  assert.deepEqual(await transferNativeGuestDrafts('guest-session', 'account'), { moved: 1, conflicts: 1 })
+  assert.equal((await readNativeDraft(recipient, 'schematic'))?.contents, 'exact draft\n')
+  assert.equal((await readNativeDraft(recipient, 'schematic'))?.documentRevision, revision)
+  assert.equal(await readNativeDraft(guest, 'schematic'), undefined)
+  assert.equal((await readNativeDraft(guest, 'assembly'))?.contents, 'guest assembly')
+  assert.equal((await readNativeDraft(recipient, 'assembly'))?.contents, 'account assembly')
+  assert.equal((await readNativeDraft(other, 'schematic'))?.contents, 'unrelated draft')
 })

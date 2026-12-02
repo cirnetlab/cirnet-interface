@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref, toRaw, watch } from 'vue'
 import { Euler, Matrix4, Quaternion, Vector3, WebGLRenderer } from 'three'
 import { observeElementSize } from '../../../composables/workbench/frameTasks'
 import { createSceneManager } from '../../../three/scene/SceneManager'
@@ -12,7 +12,7 @@ import WireContextMenu from '../wires/WireContextMenu.vue'
 import LabelPropertiesForm from '../../editor/LabelPropertiesForm.vue'
 import type { ScreenRect } from '../../../three/selection/ProjectedSelection'
 import type { TransformHandle } from '../../../three/selection/ComponentTransformGizmo'
-import { getPartDefinition, MM_TO_WORLD, physicalDescriptorForPart, type PartDefinition } from '../../../data/partCatalog'
+import { getPartDefinition, getPartForType, MM_TO_WORLD, physicalDescriptorForPart, type PartDefinition } from '../../../data/partCatalog'
 import { getDefinition } from '../../../data/editorCatalog'
 import { normalizeLabelProperties } from '../../../data/labelProperties'
 import { breadboardTypeForRevision } from '../../../electrical/connectivity/BreadboardTopology'
@@ -23,20 +23,27 @@ import { rotationSnapStep } from '../../../geometry/placement/placementRotation'
 import { getMechanicalProfile, planFlexibleFootprint, resolveFlexibleFootprint, rotationMatrix } from '../../../electrical/mounting/flexibleGeometry'
 import {
   assertNativeClearance, catalogContactId, nativeFlexiblePlacementGeometry, nativeRigidMount,
-  nativeRigidPlacementGeometry, nativeWorldUnits, type PlacementGeometry,
+  nativeContactId, nativeRigidPlacementGeometry, nativeWorldUnits, planNativeMountedContacts, type PlacementGeometry,
 } from '../../../electrical/mounting/nativeAssemblyGeometry'
 import type { BenchInstrument, BoardAnnotation, DesignEdit, NativeAssembly, NativeAssemblyPlacement, NativeBoardChoice, NativeJumperRoute, NativePhysicalEndpoint, NativeSchematic } from './nativeDesign'
 import { nativeJumperRoute as nativeRoute, readNativeJumperRoute } from './nativeJumperRoutes'
 import type { ComponentPose, Point3, WireControlPoint, WireIdentity, WireVisual } from '../../../types/circuit'
 import { defaultWireVisual, wireKey } from '../../../wires/presentation/wireVisual'
 import { dragWireSegment, insertWireBend, moveWireBend, removeWireBend } from '../../../wires/editing/wireRouteEditing'
-import { controlPointWorld, snapWirePoint } from '../../../wires/routing/wireRouting'
+import { controlPointWorld, endpointLeadPosition, pointDistance, snapWirePoint } from '../../../wires/routing/wireRouting'
+import { automaticWireLayer } from '../../../wires/routing/wireStacking'
 import { wireCopyAtContact } from '../../../wires/editing/wireClipboard'
 import { solveFeasibleWireRoute } from '../../../wires/editing/wireFeasibility'
 import { formatEndpoint, parseEndpoint } from '../../../electrical/connectivity/endpoints'
 import type { WireEditPick } from '../../../three/scene/SceneManager'
 import { supplyControlMaximum, supplyControlValue, type SupplyControl } from '../../../three/instruments/PowerSupplyModel'
 import { toggleModuleSelection, toggleWireSelection } from '../../../editor/selection/selection'
+import { createContactInteraction, type ContactControlHit } from '../../../editor/interaction/contactInteraction'
+import { buildNativeSelectionCopy, captureNativeSelection, nativeSelectionAnchor,
+  nativeSelectionContactPoint, nativeSelectionPasteOffset, type NativeSelectionSnapshot } from './nativeAssemblyClipboard'
+import { buildSelectionGhostRoutes } from '../../../three/selection/SelectionGhostRoutes'
+import { nativePackageAppearance } from './nativePackageParameters'
+import type { SceneComponent } from '../../../three/scene/SceneContent'
 
 const props = defineProps<{
   design: NativeAssembly
@@ -52,6 +59,7 @@ const emit = defineEmits<{
   editSchematic: [edit: DesignEdit]
   read: [schematic: string]
   place: [schematic: string, placement: NativeAssemblyPlacement]
+  replaceCapacitor: [instance: string, revision: string, mount?: FlexiblePlacementEdit]
   wire: [schematic: string, start: NativePhysicalEndpoint, end: NativePhysicalEndpoint, route?: NativeJumperRoute, replaceJumper?: string]
 }>()
 const canvas = ref<HTMLCanvasElement>()
@@ -67,6 +75,7 @@ const schematic = ref('')
 const board = ref('')
 const wireStart = ref<NativePhysicalEndpoint>()
 const wirePoints = ref<WireControlPoint[]>([])
+let wireCursor: Point3 | undefined
 const selectedWire = ref<WireIdentity>()
 const wireEdit = ref<WireEditPick>()
 type JumperView = { id: string; wire: WireIdentity; visual: WireVisual }
@@ -81,12 +90,20 @@ const copyError = ref('')
 type CopyCandidate = { start: NativePhysicalEndpoint; end: NativePhysicalEndpoint; route: NativeJumperRoute }
 let copyCandidate: CopyCandidate | undefined
 let copyContextCancelled = false
+let groupClipboard: NativeSelectionSnapshot | undefined
+const hasGroupClipboard = ref(false)
+const groupPreview = ref<'copy' | 'move'>()
+let groupSource: NativeSelectionSnapshot | undefined
+let pasteStep = 1
+let rightGesture: { pointer: number; start: ScreenPoint; moved: boolean } | undefined
 const component = ref('')
 const mountBoard = ref('')
 const anchor = ref('')
 const secondContact = ref('')
 const turns = ref(0)
 const placementError = ref('')
+type FlexiblePlacementEdit = Extract<NativeAssemblyPlacement, { kind: 'flexible_mount' }>
+const rebuildPreview = ref<{ edit: FlexiblePlacementEdit; placement: NativeAssembly['placements'][number] }>()
 const coordinates = ref<[number, number, number]>([0, 0, 0])
 const pendingPart = ref<BenchInstrument | 'LABEL'>()
 const labelDraft = ref<BoardAnnotation>(normalizeLabelProperties())
@@ -104,6 +121,36 @@ function exactPart(item: NativeAssembly['placements'][number]) {
   const revision = item.component?.revision.match(/^r([1-9]\d*)$/)
   return item.component && revision ? getPartDefinition(item.component.id, Number(revision[1])) : undefined
 }
+const heldContact = ref('')
+const authoredContacts = computed(() => {
+  const byInstance = new Map<string, Record<string, boolean>>()
+  for (const row of props.drawing?.initial_controls ?? []) {
+    if (row.value !== '0' && row.value !== '1') continue
+    const existing = byInstance.get(row.instance) ?? {}
+    existing[row.control] = row.value === '1'
+    byInstance.set(row.instance, existing)
+  }
+  return byInstance
+})
+const contactsGesture = createContactInteraction({
+  module(id) {
+    const placement = props.design.placements.find(row => row.id === id)
+    const part = placement && exactPart(placement)
+    if (!placement?.schematic_instance || !part || !props.drawing) return
+    return { id, type: part.editorType, physicalDescriptor: physicalDescriptorForPart(part),
+      properties: authoredContacts.value.get(placement.schematic_instance) }
+  },
+  documentId: () => props.wiringSchematic,
+  commit(id, patch) {
+    const instance = props.design.placements.find(row => row.id === id)?.schematic_instance
+    const [control, value] = Object.entries(patch)[0]
+    if (instance && !props.disabled) emit('editSchematic', { kind: 'set_initial_control',
+      instance, control, value: value ? '1' : '0' })
+  },
+  momentary(id, pressed) { heldContact.value = pressed ? id : '' },
+  releaseMomentary() { heldContact.value = '' },
+})
+let contactCapture: { pointer: number; hit: ContactControlHit } | undefined
 function boardType(item: NativeAssembly['placements'][number]) {
   return item.board && breadboardTypeForRevision(item.board.id, item.board.revision) || undefined
 }
@@ -125,11 +172,23 @@ const supplySettings = computed(() => {
     power_on: states.find(row => row.instance === instance.id && row.control === 'state')?.value !== '0',
   }]))
 })
+const linkedInstances = computed(() => new Map(props.drawing?.instances?.map(instance => [instance.id, instance])))
 const flexiblePackage = computed(() => {
   const part = placement.value && exactPart(placement.value)
   if (!part || part.package.pins.length !== 2) return undefined
   const profile = getMechanicalProfile(part.editorType, physicalDescriptorForPart(part))
   return profile ? { part, profile } : undefined
+})
+const canRebuildLeads = computed(() => !!props.wiringSchematic && !!placement.value?.releasable &&
+  placement.value.mount?.mode === 'flexible' && !!flexiblePackage.value && !!placement.value.profile)
+const replacementCapacitor = computed(() => {
+  const item = placement.value
+  if (!props.wiringSchematic || !item?.schematic_instance || !item.physical ||
+      item.component?.library !== 'cirnet-standard' || item.component.variant !== 'standard' ||
+      !(item.mount ? item.releasable : item.movable)) return
+  const type = exactPart(item)?.editorType
+  if (type === 'GENERIC_CAPACITOR') return getPartForType('GENERIC_CAPACITOR_ELECTROLYTIC')
+  if (type === 'GENERIC_CAPACITOR_ELECTROLYTIC') return getPartForType('GENERIC_CAPACITOR')
 })
 let scene: ReturnType<typeof createSceneManager> | undefined
 let observer: ReturnType<typeof observeElementSize> | undefined
@@ -185,6 +244,7 @@ onActivated(() => {
 })
 onDeactivated(() => {
   viewActive = false
+  rebuildPreview.value = undefined
   finishDrag()
   clearWireDraft()
   cancelPartPlacement()
@@ -205,12 +265,22 @@ function restoreContext() {
 
 function render() {
   if (!scene) return
-  const placements = props.design.placements.map(item => {
+  const placements = props.design.placements.map(committed => {
+    const candidate = rebuildPreview.value?.placement
+    const item = candidate?.id === committed.id ? candidate : committed
     const part = exactPart(item)
     const type = boardType(item) ?? part?.editorType ?? componentType(item)
     const settings = item.schematic_instance && type === 'DC_SUPPLY' ?
       supplySettings.value.get(item.schematic_instance) ?? { voltage: 0, current_limit_a: 0, power_on: false } : undefined
-    const properties = item.annotation ?? settings
+    const linked = item.schematic_instance && linkedInstances.value.get(item.schematic_instance)
+    const packageProperties = part && linked && linked.library === 'cirnet-standard' && linked.component === item.component?.id &&
+      linked.revision === item.component.revision && linked.variant === item.component.variant
+      ? nativePackageAppearance(part, linked.parameters) : undefined
+    const contactProperties = part?.package.family === 'switch' && item.schematic_instance
+      ? authoredContacts.value.get(item.schematic_instance) : undefined
+    const properties = item.annotation ?? settings ?? (heldContact.value === item.id || contactProperties
+      ? { ...packageProperties, ...contactProperties, ...(heldContact.value === item.id ? { pressed: true } : {}) }
+      : packageProperties)
     try {
       const support = item.mount && placedBoards.value.find(board => board.id === item.mount!.board)?.board
       const boardType = support && breadboardTypeForRevision(support.id, support.revision)
@@ -252,6 +322,8 @@ function render() {
   jumperViews.value = renderedJumpers
   scene.syncAssemblyWires(endpoints, wires)
   if (selectedWire.value && !jumper.value) selectedWire.value = undefined
+  const retained = groupWires.value.filter(wire => renderedJumpers.has(wireKey(wire)))
+  if (retained.length !== groupWires.value.length) groupWires.value = retained
   scene.highlightAssemblyWires(selectedWire.value, groupWires.value)
 }
 
@@ -263,23 +335,28 @@ function draftVisual(): WireVisual {
   return { ...defaultWireVisual(), routeMode: workspace.wireRouteMode, color: workspace.wireColor,
     frameModuleId: wireStart.value?.kind === 'contact' ? wireStart.value.board : undefined, controlPoints: wirePoints.value }
 }
+function wirePeers() {
+  return [...jumperViews.value.values()].map(item => ({ ...item.wire, metadata: { wireVisual: item.visual } }))
+}
 function clearWireDraft(cancelClipboard = true) {
   wireStart.value = undefined
   wirePoints.value = []
+  wireCursor = undefined
   scene?.clearWireDrawing()
   scene?.setWireDrawingActive(false)
-  if (cancelClipboard) cancelCopy()
+  if (cancelClipboard) { cancelCopy(); cancelGroupPreview() }
 }
 function editRoute(visual: WireVisual) {
   const current = jumper.value
   if (!current || props.disabled || !scene) return
-  const peers = [...jumperViews.value.values()].map(item => ({ ...item.wire, metadata: { wireVisual: item.visual } }))
-  if (!solveFeasibleWireRoute(current.wire, visual, peers, scene.wireContext)) {
+  const route = nativeRoute(visual)
+  if (JSON.stringify(route) === JSON.stringify(nativeRoute(current.visual))) return
+  if (!solveFeasibleWireRoute(current.wire, visual, wirePeers(), scene.wireContext)) {
     placementError.value = 'This wire route has insufficient bend or insulation clearance.'
     return
   }
   placementError.value = ''
-  emit('edit', { kind: 'edit_jumper_route', jumper: current.id, route: nativeRoute(visual) })
+  emit('edit', { kind: 'edit_jumper_route', jumper: current.id, route })
 }
 function stackMove(action: 'up' | 'down' | 'top') {
   const current = jumper.value
@@ -312,8 +389,8 @@ function editStack(action: 'up' | 'down' | 'top') {
   emit('edit', { kind: 'reorder_jumpers', jumpers: stack.map(item => item.id) })
 }
 
-function nativeContact(endpoint: Extract<AssemblyEndpoint, { kind: 'contact' }>): NativePhysicalEndpoint {
-  return { kind: 'contact', board: endpoint.instance, contact: endpoint.contact.replace(/[_:]/g, character => character === ':' ? '_c' : '_u') }
+function nativeContact(endpoint: Extract<AssemblyEndpoint, { kind: 'contact' }>): Extract<NativePhysicalEndpoint, { kind: 'contact' }> {
+  return { kind: 'contact', board: endpoint.instance, contact: nativeContactId(endpoint.contact) }
 }
 function contactId(endpoint: Extract<AssemblyEndpoint, { kind: 'contact' }>) {
   return formatEndpoint({ kind: 'contact', moduleId: endpoint.instance, contactId: endpoint.contact })
@@ -332,6 +409,8 @@ function keepWireCopy() {
     wire: { source: endpoint(source.start), destination: endpoint(source.end) },
     visual: jumper.value.visual, boards: dockingBoards(),
   }
+  groupClipboard = undefined
+  hasGroupClipboard.value = false
 }
 function startCopy(replace?: string) {
   if (!clipboard.value || !props.wiringSchematic || props.disabled) return
@@ -375,24 +454,155 @@ function previewCopy(point: ScreenPoint) {
     copyError.value = failure instanceof Error ? failure.message : 'Choose valid board contacts.'
   }
 }
+function selectedInstances() { return group.value.length ? group.value : selected.value ? [selected.value] : [] }
+function selectedJumpers() {
+  const wires = groupWires.value.length ? groupWires.value : selectedWire.value ? [selectedWire.value] : []
+  return wires.flatMap(wire => {
+    const item = jumperViews.value.get(wireKey(wire))
+    return item ? [item.id] : []
+  })
+}
+const hasSelection = computed(() => !!(selectedInstances().length || selectedJumpers().length))
+
+function snapshotGroup() { return captureNativeSelection(toRaw(props.design), selectedInstances(), selectedJumpers()) }
+function keepGroupCopy() {
+  groupClipboard = snapshotGroup()
+  hasGroupClipboard.value = !!groupClipboard
+  clipboard.value = undefined
+  pasteStep = 1
+}
+function cancelGroupPreview() {
+  if (!groupPreview.value) return
+  groupPreview.value = undefined
+  groupSource = undefined
+  scene?.clearSelectionPreview()
+  scene?.setWireDrawingActive(false)
+}
+function startGroupPreview(mode: 'copy' | 'move') {
+  const source = mode === 'copy' ? groupClipboard : snapshotGroup()
+  if (!source || props.disabled) return
+  groupSource = source
+  groupPreview.value = mode
+  placementError.value = ''
+  scene?.setWireDrawingActive(!!nativeSelectionAnchor(source).contact)
+  focus()
+}
+function previewPose(item: AssemblyItem, delta: Vector3): SceneComponent | undefined {
+  const part = exactPart(item), type = boardType(item) ?? part?.editorType ?? componentType(item)
+  if (!type) return
+  return { id: item.id, type,
+    position: nativeWorldUnits(new Vector3(...item.position).add(delta).toArray()),
+    rotation: placementYaw(item), properties: item.annotation ?? undefined,
+    physicalDescriptor: part && physicalDescriptorForPart(part) }
+}
+function ghostEndpoint(endpoint: NativePhysicalEndpoint) {
+  return formatEndpoint(endpoint.kind === 'contact'
+    ? { kind: 'contact', moduleId: endpoint.board, contactId: catalogContactId(endpoint.contact) }
+    : { kind: 'port', moduleId: endpoint.instance, portId: endpoint.port })
+}
+function previewGroup(point: ScreenPoint, commit = false) {
+  if (!scene || !groupSource || !groupPreview.value) return
+  const source = groupSource
+  const { point: anchor, contact } = nativeSelectionAnchor(source)
+  if (!anchor) return
+  const hit = contact && scene.pickAssemblyEndpoint(point.x, point.y)
+  const target = hit && hit.kind === 'contact' ? nativeSelectionContactPoint(props.design.placements, nativeContact(hit)) : undefined
+  const cursor = scene.groundPoint(point.x, point.y, contact ? anchor.y * MM_TO_WORLD : 0)
+  if (!target && !cursor) { scene.clearSelectionPreview(); return }
+  const delta = (target ?? cursor!.divideScalar(MM_TO_WORLD)).sub(anchor)
+  if (!contact) delta.y = 0
+  const selected = source.placements.map(item => item.id)
+  const poses = source.frames.flatMap(item => {
+    const pose = previewPose(item, selected.includes(item.id) ? delta : zero)
+    return pose ? [pose] : []
+  })
+  const captured = source.frames.flatMap(item => { const pose = previewPose(item, zero); return pose ? [pose] : [] })
+  const wires = source.jumpers.map(item => ({
+    source: ghostEndpoint({ kind: 'contact', ...item.start }),
+    destination: ghostEndpoint({ kind: 'contact', ...item.end }),
+    metadata: { wireVisual: readNativeJumperRoute(item) },
+  }))
+  const move = groupPreview.value === 'move'
+  let valid = false
+  let candidate: ReturnType<typeof buildNativeSelectionCopy> | undefined
+  try {
+    if (contact && !target) throw Error('Choose a declared contact for this selection.')
+    if (move) {
+      if (source.jumpers.length || source.physicalLinks.length || source.placements.some(item => !item.movable)) {
+        throw Error('Use movable assembly placements for a group move.')
+      }
+    } else {
+      candidate = buildNativeSelectionCopy(toRaw(props.design), source, delta.toArray(), () => 'copy-' + crypto.randomUUID())
+      if (candidate.links.length) {
+        if (!props.wiringSchematic) throw Error('Link a schematic to copy physical connections.')
+        candidate.schematic = props.wiringSchematic
+      }
+    }
+    placementError.value = ''
+    valid = true
+  } catch (failure) {
+    placementError.value = failure instanceof Error ? failure.message : 'The selection cannot be placed here.'
+  }
+  const world = nativeWorldUnits(delta.toArray())
+  const routes = buildSelectionGhostRoutes(captured, wires, wires, p => ({ x: p.x + world.x, y: p.y + world.y, z: p.z + world.z }))
+  scene.setSelectionPreview(poses, [], { moduleIds: selected, wires }, valid, routes)
+  if (!commit || !valid) return
+  if (move) { cancelGroupPreview(); moveGroup(source.placements, delta.toArray()); return }
+  if (candidate) emit('edit', candidate)
+}
+function pasteGroup() {
+  if (!groupClipboard || props.disabled) return
+  try {
+    const delta = nativeSelectionPasteOffset(groupClipboard, pasteStep)
+    const candidate = buildNativeSelectionCopy(toRaw(props.design), groupClipboard, delta, () => 'copy-' + crypto.randomUUID())
+    if (candidate.links.length) {
+      if (!props.wiringSchematic) throw Error('Link a schematic to copy physical connections.')
+      candidate.schematic = props.wiringSchematic
+    }
+    emit('edit', candidate)
+    pasteStep++
+    placementError.value = ''
+  } catch (failure) {
+    placementError.value = failure instanceof Error ? failure.message : 'The selection cannot be pasted.'
+  }
+}
 function openWireMenu(event: MouseEvent) {
   if (copyContextCancelled) { copyContextCancelled = false; event.preventDefault(); return }
-  if (copy.value || wireStart.value) { event.preventDefault(); return }
-  if (props.disabled || workspace.tool !== 'select' || !canvas.value) return
+  if (rightGesture?.moved) { rightGesture = undefined; event.preventDefault(); return }
+  rightGesture = undefined
+  if (copy.value || groupPreview.value || wireStart.value || workspace.zoomAreaActive || workspace.marqueeActive) {
+    if (area) cancelArea()
+    event.preventDefault()
+    return
+  }
+  if (props.disabled || workspace.tool !== 'select' || !canvas.value || pendingPart.value) return
   const bounds = canvas.value.getBoundingClientRect()
   const x = event.clientX - bounds.left, y = event.clientY - bounds.top
   const hit = scene?.pick(x, y)
   if (hit?.kind === 'wire' && jumperViews.value.has(wireKey(hit))) {
-    selectSingle('')
-    selectedWire.value = { source: hit.source, destination: hit.destination }
-  } else selectedWire.value = undefined
-  if (!jumper.value && !clipboard.value) return
+    if (![selectedWire.value, ...groupWires.value].some(wire => wire && wireKey(wire) === wireKey(hit))) {
+      selectSingle('')
+      selectedWire.value = { source: hit.source, destination: hit.destination }
+    }
+  } else {
+    const id = scene?.pickAssemblyPlacement(x, y)
+    if (!id || !selectedInstances().includes(id)) { selectSingle(id ?? ''); selectedWire.value = undefined }
+  }
+  if (!hasSelection.value && !clipboard.value && !hasGroupClipboard.value) return
   event.preventDefault()
   menu.value = { x, y, width: bounds.width, height: bounds.height }
 }
 function wireMenuAction(action: 'delete' | 'duplicate' | 'paste' | 'move') {
   const selected = jumper.value
   menu.value = undefined
+  if (action === 'paste' && groupClipboard) { pasteGroup(); focus(); return }
+  if (action !== 'paste' && !selected && hasSelection.value) {
+    if (action === 'delete') deleteSelection()
+    else if (action === 'move') startGroupPreview('move')
+    else { keepGroupCopy(); startGroupPreview('copy') }
+    focus()
+    return
+  }
   if (action === 'delete' && selected) {
     emit('edit', { kind: 'remove_physical_link', link: selected.id })
     focus()
@@ -473,6 +683,7 @@ onMounted(() => {
   }
 })
 watch(() => props.design, () => {
+  rebuildPreview.value = undefined
   finishDrag()
   cancelPartPlacement()
   clearWireDraft(false)
@@ -484,8 +695,10 @@ watch(() => props.design, () => {
   group.value = group.value.filter(id => props.design.placements.some(item => item.id === id))
   groupWires.value = groupWires.value.filter(wire => jumperViews.value.has(wireKey(wire)))
 })
-watch(() => props.disabled, disabled => { if (disabled) { finishDrag(); cancelArea() } })
-watch([() => props.design, () => props.disabled, () => workspace.tool, supplySettings, selected, group, groupWires, selectedWire], render)
+watch(() => props.disabled, disabled => { if (disabled) { finishDrag(); cancelArea(); rebuildPreview.value = undefined } })
+watch([selected, () => props.wiringSchematic], () => { rebuildPreview.value = undefined })
+watch([() => props.design, () => props.disabled, () => workspace.tool, supplySettings, linkedInstances,
+  selected, group, groupWires, selectedWire, rebuildPreview, heldContact, authoredContacts], render)
 watch([() => workspace.zoomAreaActive, () => workspace.marqueeActive], ([zoom, marquee]) => {
   if (!zoom && !marquee) finishArea()
   if (marquee) { selected.value = ''; group.value = []; groupWires.value = []; selectedWire.value = undefined }
@@ -494,6 +707,7 @@ watch(() => props.requestedAssemblyPart, request => {
   if (request) { labelDraft.value = normalizeLabelProperties(); pendingPart.value = request.type }
 }, { immediate: true })
 watch(() => workspace.tool, () => {
+  rebuildPreview.value = undefined
   finishDrag()
   cancelPartPlacement()
   clearWireDraft()
@@ -514,11 +728,18 @@ function viewportPoint(event: PointerEvent): ScreenPoint | undefined {
   if (bounds) return { x: event.clientX - bounds.left, y: event.clientY - bounds.top }
 }
 function beginDrag(event: PointerEvent) {
-  if (!scene || props.disabled || drag || supplyDrag || pan || wireDrag) return
+  if (!scene || props.disabled || rebuildPreview.value || drag || supplyDrag || pan || wireDrag || contactCapture) return
   const point = viewportPoint(event)
   if (!point) return
   if (pendingPart.value && (event.button === 0 || event.button === 2)) {
     if (event.button === 2 || placePendingPart(pendingPart.value, point)) cancelPartPlacement()
+    event.preventDefault()
+    event.stopPropagation()
+    return
+  }
+  if (groupPreview.value && !workspace.marqueeActive && !workspace.zoomAreaActive) {
+    if (event.button === 2) { copyContextCancelled = true; cancelGroupPreview() }
+    else if (event.button === 0) previewGroup(point, true)
     event.preventDefault()
     event.stopPropagation()
     return
@@ -539,7 +760,7 @@ function beginDrag(event: PointerEvent) {
     return
   }
   if (workspace.marqueeActive || workspace.zoomAreaActive) {
-    if (event.button === 2) { cancelArea(); return }
+    if (event.button === 2) { copyContextCancelled = true; cancelArea(); return }
     if (event.button !== 0 || area) return
     event.preventDefault()
     event.stopPropagation()
@@ -555,8 +776,13 @@ function beginDrag(event: PointerEvent) {
     event.stopPropagation()
     return
   }
+  if (event.button === 2) {
+    rightGesture = { pointer: event.pointerId, start: point, moved: false }
+    return
+  }
   if (event.button !== 0 || event.altKey) return
-  if (workspace.tool === 'select' && beginSupplyControl(event, point)) return
+  if (workspace.tool === 'select' && !event.ctrlKey && !event.metaKey &&
+    (beginContactControl(event, point) || beginSupplyControl(event, point))) return
   if (workspace.tool === 'wire') {
     const endpoint = scene.pickAssemblyEndpoint(point.x, point.y)
     if (!endpoint || !props.wiringSchematic) return
@@ -567,24 +793,31 @@ function beginDrag(event: PointerEvent) {
     if (!start) {
       wireStart.value = native
       const visual = visualEndpoint(native)
-      scene.registerAssemblyEndpoint(endpointKey(visual), visual)
+      const key = endpointKey(visual)
+      scene.registerAssemblyEndpoint(key, visual)
       scene.setWireDrawingActive(native.kind === 'contact')
+      const source = native.kind === 'contact' ? scene.wireContext.endpoint(key) : null
+      if (source) {
+        const lead = endpointLeadPosition(source, draftVisual(), scene.wireContext)
+        wireCursor = pointDistance(lead, source.position) > 1e-8 ? lead : { ...lead, y: lead.y + .1 }
+        previewWireDrawing()
+      }
     }
     else if (JSON.stringify(start) !== JSON.stringify(native)) {
-      const route = start.kind === 'contact' && native.kind === 'contact' ? nativeRoute(draftVisual()) : undefined
+      let route: NativeJumperRoute | undefined
+      if (start.kind === 'contact' && native.kind === 'contact') {
+        const wire = { source: endpointKey(visualEndpoint(start)), destination: endpointKey(endpoint) }
+        scene.registerAssemblyEndpoint(wire.destination, endpoint)
+        const visual = draftVisual(), peers = wirePeers()
+        visual.layer = automaticWireLayer(wire, visual, peers, scene.wireContext)
+        route = nativeRoute(visual)
+      }
       clearWireDraft()
       emit('wire', props.wiringSchematic, start, native, route)
     }
     return
   }
   if (beginWireEdit(event, point)) return
-  const transform = scene.pickGizmo(point.x, point.y)
-  if (transform && transform.id === placement.value?.id && placement.value.movable) {
-    if (transform.handle === 'delete') emit('edit', { kind: 'remove_assembly_instance', instance: transform.id })
-    else startTransform(event, point, placement.value, transform.handle, scene.gizmoOrigin() ?? transform.point)
-    event.preventDefault()
-    return
-  }
   const hit = scene.pickAssemblyPlacement(point.x, point.y)
   const item = props.design.placements.find(placement => placement.id === hit)
   if (workspace.tool === 'select' && item && (event.ctrlKey || event.metaKey)) {
@@ -594,6 +827,13 @@ function beginDrag(event: PointerEvent) {
     groupWires.value = next.wires
     selected.value = group.value.length === 1 && !groupWires.value.length ? group.value[0] : ''
     selectedWire.value = groupWires.value.length === 1 && !group.value.length ? groupWires.value[0] : undefined
+    return
+  }
+  const transform = scene.pickGizmo(point.x, point.y)
+  if (transform && transform.id === placement.value?.id && placement.value.movable) {
+    if (transform.handle === 'delete') emit('edit', { kind: 'remove_assembly_instance', instance: transform.id })
+    else startTransform(event, point, placement.value, transform.handle, scene.gizmoOrigin() ?? transform.point)
+    event.preventDefault()
     return
   }
   if (workspace.tool === 'select') {
@@ -672,16 +912,24 @@ function updateWireDrawing(point: ScreenPoint, bypassSnap: boolean, addCorner = 
   const start = wireStart.value
   if (!scene || start?.kind !== 'contact') return
   const visual = draftVisual()
-  const position = scene.wireRoutingPoint(point.x, point.y, start.board, visual)
+  const support = scene.wireSupportModule(point.x, point.y)
+  const position = scene.wireRoutingPoint(point.x, point.y, support?.id ?? start.board, visual)
   if (!position) return
-  const source = endpointKey(visualEndpoint(start))
-  const anchor = wireAnchor(position, start.board, bypassSnap)
-  if (addCorner && anchor) {
+  wireCursor = position
+  if (addCorner) {
+    const anchor = snapWirePoint(position, support, workspace.snap, bypassSnap)
     const previous = wirePoints.value.at(-1)
     const atCorner = previous && JSON.stringify(previous) === JSON.stringify(anchor)
     wirePoints.value = atCorner ? wirePoints.value.slice(0, -1) : [...wirePoints.value, anchor]
+    wireCursor = controlPointWorld(anchor, scene.wireContext) ?? position
   }
-  scene.previewWireDrawing({ source, destination: '' }, draftVisual(), position)
+  previewWireDrawing()
+}
+function previewWireDrawing() {
+  const start = wireStart.value
+  if (!scene || start?.kind !== 'contact' || !wireCursor) return
+  const source = endpointKey(visualEndpoint(start))
+  scene.previewWireDrawing({ source, destination: '' }, draftVisual(), wireCursor)
 }
 function wireAnchor(position: Point3, frame: string | null | undefined, bypassSnap: boolean) {
   if (!scene) return
@@ -747,16 +995,22 @@ function previewWireEdit(event: PointerEvent) {
 }
 function finishWireEdit(event?: PointerEvent) {
   if (!wireDrag || (event && wireDrag.pointer !== event.pointerId)) return
+  const point = event?.type === 'pointerup' ? viewportPoint(event) : undefined
+  const moved = point && Math.hypot(point.x - wireDrag.start.x, point.y - wireDrag.start.y) >= 4
+  if (moved && event) {
+    wireDrag.next = undefined
+    previewWireEdit(event)
+  }
   const { pointer, hit, next } = wireDrag
   wireDrag = undefined
   scene?.previewWireVisual(hit.wire, null)
   scene?.lockPointer(false)
   if (canvas.value?.hasPointerCapture(pointer)) canvas.value.releasePointerCapture(pointer)
-  if (event?.type === 'pointerup' && next) editRoute(next)
+  if (moved && next) editRoute(next)
 }
 function addBend(event?: MouseEvent) {
   const wire = selectedWire.value
-  if (!scene || !wire || !jumper.value || props.disabled) return
+  if (!scene || !wire || !jumper.value || props.disabled || copy.value || groupPreview.value) return
   const rect = canvas.value?.getBoundingClientRect()
   const hit = event && rect ? scene.pickWireEdit(event.clientX - rect.left, event.clientY - rect.top, wire) : wireEdit.value
   const route = scene.wireRoute(wire)
@@ -779,6 +1033,29 @@ function startTransform(event: PointerEvent, point: ScreenPoint, item: AssemblyI
   if (pivot) scene.activateGizmo(handle)
   scene.lockPointer(true)
   canvas.value?.setPointerCapture(event.pointerId)
+}
+function beginContactControl(event: PointerEvent, point: ScreenPoint) {
+  const hit = scene?.pickAssemblyContactControl(point.x, point.y)
+  if (!hit || !contactsGesture.begin(event.pointerId, hit)) return false
+  contactCapture = { pointer: event.pointerId, hit }
+  selectSingle(hit.id)
+  event.preventDefault()
+  event.stopPropagation()
+  scene?.lockPointer(true)
+  canvas.value?.setPointerCapture(event.pointerId)
+  return true
+}
+function finishContactControl(event?: PointerEvent) {
+  if (!contactCapture || event && contactCapture.pointer !== event.pointerId) return
+  const { pointer, hit } = contactCapture
+  contactCapture = undefined
+  scene?.lockPointer(false)
+  if (canvas.value?.hasPointerCapture(pointer)) canvas.value.releasePointerCapture(pointer)
+  if (event?.type === 'pointerup') {
+    const point = viewportPoint(event)
+    const target = point && scene?.pickAssemblyContactControl(point.x, point.y)
+    contactsGesture.end(pointer, hit.id === target?.id && hit.property === target.property)
+  } else contactsGesture.cancel(pointer)
 }
 function beginSupplyControl(event: PointerEvent, point: ScreenPoint) {
   const hit = scene?.pickAssemblySupplyControl(point.x, point.y)
@@ -842,7 +1119,7 @@ function translation(event: PointerEvent) {
   const point = viewportPoint(event)
   if (!point || Math.hypot(point.x - drag.start.x, point.y - drag.start.y) <= 4) return
   const delta = scene?.transformTranslation(drag.pivot, drag.start, point, drag.handle)
-  if (!delta || event.altKey || !workspace.snap) return delta
+  if (!delta || drag.item.mount || event.altKey || !workspace.snap) return delta
   const target = drag.origin.clone().add(delta)
   const base = { x: Math.round(target.x * 2) / 2, z: Math.round(target.z * 2) / 2 }
   const type = boardType(drag.item)
@@ -862,10 +1139,15 @@ function dockingBoards(): ComponentPose[] {
   })
 }
 function previewDrag(event: PointerEvent) {
+  if (contactCapture) return
   if (supplyDrag) { previewSupplyDrag(event); return }
   if (area) { updateArea(event); return }
   if (wireDrag) { previewWireEdit(event); return }
   const point = viewportPoint(event)
+  if (rightGesture && point && event.pointerId === rightGesture.pointer) {
+    const { start } = rightGesture
+    rightGesture.moved ||= Math.hypot(point.x - start.x, point.y - start.y) >= 4
+  }
   const pending = pendingPart.value
   if (point && pending && !props.disabled) {
     if (pending === 'LABEL') {
@@ -879,6 +1161,7 @@ function previewDrag(event: PointerEvent) {
     return
   }
   if (copy.value && point && !props.disabled) { previewCopy(point); return }
+  if (groupPreview.value && point && !props.disabled) { previewGroup(point); return }
   if (wireStart.value && point) { updateWireDrawing(point, event.altKey); return }
   if (pan) {
     if (!point || event.pointerId !== pan.pointer) return
@@ -915,6 +1198,12 @@ function previewMembers(members: AssemblyItem[], delta: Vector3) {
     new Vector3(...item.position).multiplyScalar(MM_TO_WORLD), delta)
 }
 function finishDrag(event?: PointerEvent) {
+  if (contactCapture) { finishContactControl(event); return }
+  if (rightGesture && event?.pointerId === rightGesture.pointer) {
+    const point = viewportPoint(event), { start } = rightGesture
+    rightGesture.moved ||= event.type !== 'pointerup' ||
+      !!point && Math.hypot(point.x - start.x, point.y - start.y) >= 4
+  }
   if (supplyDrag) { finishSupplyDrag(event); return }
   if (wireDrag) { finishWireEdit(event); return }
   if (area) { finishArea(event); return }
@@ -945,7 +1234,7 @@ function finishDrag(event?: PointerEvent) {
     commitRotation(item, snapped)
   } else if (delta) {
     if (members.length > 1) moveGroup(members, millimeters(delta))
-    else if (item.releasable) releaseMount(item, millimeters(delta))
+    else if (item.releasable) releaseMount(item, millimeters(delta), workspace.snap && !event?.altKey)
     else translate(item, millimeters(delta))
   }
 }
@@ -968,6 +1257,11 @@ function finishArea(event?: PointerEvent) {
   areaRect.value = undefined
   scene?.lockPointer(false)
   if (canvas.value?.hasPointerCapture(pointer)) canvas.value.releasePointerCapture(pointer)
+  if (event && event.type !== 'pointerup') {
+    workspace.cancelZoomArea()
+    workspace.cancelMarquee()
+    return
+  }
   if (event?.type !== 'pointerup' || !rect || !scene) return
   if (mode === 'zoom') {
     if (scene.zoomToArea(rect.left, rect.top, rect.right, rect.bottom)) workspace.cancelZoomArea()
@@ -1005,7 +1299,7 @@ function translate(item: NativeAssembly['placements'][number], delta_mm: [number
   }
 }
 
-function releaseMount(item: AssemblyItem, delta_mm: [number, number, number]) {
+function releaseMount(item: AssemblyItem, delta_mm: [number, number, number], snap: boolean) {
   const part = exactPart(item)
   const transform = item.transform
   if (props.disabled || !item.releasable || !part || !transform) return
@@ -1017,7 +1311,7 @@ function releaseMount(item: AssemblyItem, delta_mm: [number, number, number]) {
     const local = worldToModuleLocal(world, board)
     return Math.abs(local.x) <= size[0] / 2 && Math.abs(local.z) <= size[2] / 2
   })) {
-    placementError.value = 'Choose new contacts to reanchor this mounted part.'
+    transformMount(item, delta_mm, 0, snap)
     return
   }
   try {
@@ -1030,6 +1324,57 @@ function releaseMount(item: AssemblyItem, delta_mm: [number, number, number]) {
       rotation_xyzw: rotation.toArray(), scale: scale.toArray() })
   } catch (failure) {
     placementError.value = failure instanceof Error ? failure.message : 'The mount cannot be released here.'
+  }
+}
+
+function transformMount(item: AssemblyItem, delta: [number, number, number], degrees: number, snap: boolean) {
+  if (!item.releasable || !item.mount || props.disabled) return
+  placementError.value = ''
+  try {
+    const part = exactPart(item)
+    const board = placedBoards.value.find(candidate => candidate.id === item.mount?.board)
+    const boardRef = board?.board
+    const definition = library.value?.boards.find(entry => entry.board === boardRef?.id &&
+      entry.revision === boardRef.revision && entry.library === boardRef.library)
+    if (!part || !board || !definition || !library.value) throw Error('Read the exact board and package before moving a mount.')
+    const { contacts, apply, type } = planNativeMountedContacts(item, board, definition, delta, degrees, snap)
+    const targetContacts = contacts.map(binding => binding.contact)
+    if (!degrees && contacts.every((binding, index) => binding.contact === item.mount?.contacts[index].contact)) return
+    if (item.mount.mode === 'rigid') {
+      const first = contacts.find(binding => binding.terminal === part.package.pins[0]?.id)
+      const quarterTurns = ((Math.round((placementYaw(item) + degrees) / 90) % 4) + 4) % 4
+      if (!first || degrees % 90) throw Error('A rigid mount requires exact quarter turns.')
+      const fit = nativeRigidMount(part, board, definition, first.contact, quarterTurns)
+      if (fit.contacts.some(binding => !contacts.some(target => target.terminal === binding.terminal && target.contact === binding.contact))) {
+        throw Error('This rotation does not preserve the exact mounted footprint.')
+      }
+      checkClearance(item.id, fit.geometry, board.id, targetContacts)
+      emit('place', schematic.value, { kind: 'rigid_mount', instance: item.id, board: board.id, anchor: first.contact, quarter_turns: quarterTurns })
+      return
+    }
+    const profile = getMechanicalProfile(part.editorType, physicalDescriptorForPart(part))
+    if (!profile || !item.profile || !item.mount.leads || !flexiblePlacement(item, part)) throw Error('The exact flexible mount is unavailable.')
+    const turn = new Quaternion().setFromAxisAngle(new Vector3(0, 1, 0), degrees * Math.PI / 180)
+    const rotation = new Quaternion(...item.local_pose.rotation_xyzw).premultiply(turn).normalize()
+    const angles = new Euler().setFromQuaternion(rotation, 'YXZ')
+    const position = apply(nativeWorldUnits(item.local_pose.translation_mm))
+    const anchors = contacts.map(binding => ({ pinId: binding.terminal, contactId: catalogContactId(binding.contact) }))
+    const leads = item.mount.leads.map(lead => ({ pinId: lead.terminal, controlPoints: lead.control_points_mm.map(point => apply(nativeWorldUnits(point))) }))
+    const { template } = planFlexibleFootprint(part, profile, type, anchors[0].contactId, anchors[1].contactId)
+    const deg = 180 / Math.PI
+    const geometry = resolveFlexibleFootprint(part, profile, type, anchors, leads, {
+      position, rotation: { x: angles.x * deg, y: angles.y * deg, z: angles.z * deg },
+    }, true, template)
+    checkClearance(item.id, nativeFlexiblePlacementGeometry(part, geometry, board), board.id, targetContacts)
+    emit('place', schematic.value, {
+      kind: 'flexible_mount', instance: item.id, board: board.id, profile: item.profile.id, profile_revision: item.profile.revision,
+      transform: { translation_mm: millimeters(position), rotation_xyzw: rotation.toArray(), scale: [1, 1, 1] },
+      routes: contacts.map(binding => ({ ...binding,
+        control_points_mm: leads.find(lead => lead.pinId === binding.terminal)!.controlPoints.map(millimeters),
+      })),
+    })
+  } catch (failure) {
+    placementError.value = failure instanceof Error ? failure.message : 'The mounted transform is invalid.'
   }
 }
 
@@ -1060,7 +1405,9 @@ function rotate(item: NativeAssembly['placements'][number], direction: number) {
   commitRotation(item, direction * step)
 }
 function commitRotation(item: AssemblyItem, degrees: number) {
-  if (props.disabled || !item.movable || !degrees) return
+  if (props.disabled || !degrees) return
+  if (item.releasable) { transformMount(item, [0, 0, 0], degrees, false); return }
+  if (!item.movable) return
   placementError.value = ''
   const part = exactPart(item)
   const turn = new Quaternion().setFromAxisAngle(new Vector3(0, 1, 0), degrees * Math.PI / 180)
@@ -1077,17 +1424,32 @@ function commitRotation(item: AssemblyItem, degrees: number) {
     placementError.value = failure instanceof Error ? failure.message : 'The placement cannot be rotated.'
   }
 }
+function deleteSelection() {
+  const instances = selectedInstances(), jumpers = selectedJumpers()
+  if (instances.length + jumpers.length > 1) emit('edit', { kind: 'remove_assembly_selection', instances, jumpers })
+  else if (instances[0]) emit('edit', { kind: 'remove_assembly_instance', instance: instances[0] })
+  else if (jumpers[0]) emit('edit', { kind: 'remove_physical_link', link: jumpers[0] })
+}
 function keydown(event: KeyboardEvent) {
-  if (event.key === 'Escape') { finishDrag(); cancelArea(); clearWireDraft(); cancelPartPlacement(); return }
-  if (!props.disabled && (event.ctrlKey || event.metaKey)) {
+  if (event.key === 'Escape') { finishDrag(); cancelArea(); clearWireDraft(); cancelPartPlacement(); rebuildPreview.value = undefined; return }
+  if (props.disabled || rebuildPreview.value || pendingPart.value || copy.value || groupPreview.value ||
+      workspace.zoomAreaActive || workspace.marqueeActive || drag || supplyDrag || pan || wireDrag || contactCapture) return
+  if (!wireStart.value && (event.ctrlKey || event.metaKey)) {
     const key = event.key.toLowerCase()
-    if (key === 'c' && jumper.value) { event.preventDefault(); keepWireCopy(); return }
+    if (key === 'c' && hasSelection.value) {
+      event.preventDefault()
+      if (jumper.value) keepWireCopy()
+      else keepGroupCopy()
+      return
+    }
+    if (key === 'v' && groupClipboard) { event.preventDefault(); cancelGroupPreview(); pasteGroup(); return }
     if (key === 'v' && clipboard.value) { event.preventDefault(); startCopy(); return }
   }
   if (event.key === 'Delete' || event.key === 'Backspace') {
     if (wireStart.value && wirePoints.value.length) {
       event.preventDefault()
       wirePoints.value = wirePoints.value.slice(0, -1)
+      previewWireDrawing()
       return
     }
     if (jumper.value && !props.disabled) {
@@ -1098,22 +1460,23 @@ function keydown(event: KeyboardEvent) {
     }
     if (!props.disabled && group.value.length + groupWires.value.length > 1) {
       event.preventDefault()
-      const jumpers = groupWires.value.flatMap(wire => {
-        const entry = jumperViews.value.get(wireKey(wire))
-        return entry ? [entry.id] : []
-      })
-      emit('edit', { kind: 'remove_assembly_selection', instances: group.value, jumpers })
+      deleteSelection()
       return
     }
   }
   if (!placement.value || props.disabled || area) return
   const direction = { ArrowLeft: [0, -1], ArrowRight: [0, 1], ArrowUp: [2, -1], ArrowDown: [2, 1] }[event.key]
-  if (direction && placement.value.movable) {
+  if (direction && (placement.value.movable || placement.value.releasable)) {
     event.preventDefault()
-    move(direction[0], direction[1] * (workspace.snap ? 0.5 : 0.1) / MM_TO_WORLD)
+    const amount = direction[1] * (workspace.snap ? 0.5 : 0.1) / MM_TO_WORLD
+    if (placement.value.releasable) {
+      const delta: [number, number, number] = [0, 0, 0]
+      delta[direction[0]] = amount
+      transformMount(placement.value, delta, 0, true)
+    } else move(direction[0], amount)
   } else if (event.key.toLowerCase() === 'r') {
     event.preventDefault()
-    rotate(placement.value, 1)
+    rotate(placement.value, event.shiftKey ? 2 : 1)
   } else if (event.key === 'Delete' || event.key === 'Backspace') {
     event.preventDefault()
     emit('edit', { kind: 'remove_assembly_instance', instance: placement.value.id })
@@ -1180,6 +1543,85 @@ function mountFlexible() {
     placementError.value = failure instanceof Error ? failure.message : 'The flexible placement is invalid.'
   }
 }
+function planExistingMount(item: AssemblyItem, part: PartDefinition, mount: NonNullable<AssemblyItem['mount']>) {
+  const support = placedBoards.value.find(board => board.id === mount.board)
+  const type = support && boardType(support)
+  const profile = getMechanicalProfile(part.editorType, physicalDescriptorForPart(part))
+  const first = mount.contacts.find(binding => binding.terminal === part.package.pins[0]?.id)
+  const second = mount.contacts.find(binding => binding.terminal === part.package.pins[1]?.id)
+  if (!support || !type || !profile || !first || !second || mount.contacts.length !== 2) {
+    throw Error('The exact mounted terminal contacts are unavailable.')
+  }
+  const fit = planFlexibleFootprint(part, profile, type, catalogContactId(first.contact), catalogContactId(second.contact))
+  const geometry = resolveFlexibleFootprint(part, profile, type, fit.contacts, fit.leads, fit, true, fit.template)
+  checkClearance(item.id, nativeFlexiblePlacementGeometry(part, geometry, support), support.id, [first.contact, second.contact])
+  const [x, y, z] = geometry.matrix
+  const local = new Matrix4().set(x.x, x.y, x.z, 0, y.x, y.y, y.z, 0, z.x, z.y, z.z, 0, 0, 0, 0, 1)
+  const rotation = new Quaternion().setFromRotationMatrix(local)
+  const transform: AssemblyItem['local_pose'] =
+    { translation_mm: millimeters(fit.position), rotation_xyzw: rotation.toArray(), scale: [1, 1, 1] }
+  const routes = mount.contacts.map(binding => ({ ...binding,
+    control_points_mm: fit.leads.find(lead => lead.pinId === binding.terminal)!.controlPoints.map(millimeters),
+  }))
+  const frame = support.transform ?? [1, 0, 0, 0, 1, 0, 0, 0, 1]
+  local.setPosition(...transform.translation_mm)
+  const [a, b, c] = support.position
+  const world = new Matrix4().set(frame[0], frame[1], frame[2], a, frame[3], frame[4], frame[5], b,
+    frame[6], frame[7], frame[8], c, 0, 0, 0, 1).multiply(local).elements
+  const edit: FlexiblePlacementEdit = { kind: 'flexible_mount', instance: item.id, board: support.id,
+    profile: part.id + '.' + profile.id, profile_revision: 'r' + profile.revision, transform, routes }
+  const placement: AssemblyItem = { ...item, local_pose: transform, position: [world[12], world[13], world[14]],
+    transform: [world[0], world[4], world[8], world[1], world[5], world[9], world[2], world[6], world[10]],
+    mount: { ...mount, mode: 'flexible', leads: routes.map(({ terminal, control_points_mm }) => ({ terminal, control_points_mm })) } }
+  return { edit, placement }
+}
+
+function previewLeadRebuild() {
+  const item = placement.value, mount = item?.mount, fitted = flexiblePackage.value
+  if (props.disabled || !canRebuildLeads.value || !item?.profile || !mount || !fitted) return
+  placementError.value = ''
+  try {
+    const { part, profile } = fitted
+    if (item.profile.id !== part.id + '.' + profile.id || item.profile.revision !== 'r' + profile.revision) {
+      throw Error('The exact stored mechanical profile is unavailable.')
+    }
+    rebuildPreview.value = planExistingMount(item, part, mount)
+  } catch (failure) {
+    placementError.value = failure instanceof Error ? failure.message : 'The mounted leads could not be rebuilt.'
+  }
+}
+
+function applyLeadRebuild() {
+  const candidate = rebuildPreview.value
+  if (props.disabled || !candidate || candidate.edit.instance !== selected.value || !props.wiringSchematic) return
+  rebuildPreview.value = undefined
+  emit('place', props.wiringSchematic, candidate.edit)
+}
+
+function replaceCapacitor() {
+  const item = placement.value, next = replacementCapacitor.value
+  if (props.disabled || rebuildPreview.value || !item?.schematic_instance || !next) return
+  placementError.value = ''
+  try {
+    let geometry: FlexiblePlacementEdit | undefined
+    if (item.mount) {
+      const terminals = next.editorType === 'GENERIC_CAPACITOR_ELECTROLYTIC'
+        ? new Map([['A', 'PLUS'], ['B', 'MINUS']])
+        : new Map([['PLUS', 'A'], ['MINUS', 'B']])
+      const contacts = item.mount.contacts.map(binding => {
+        const terminal = terminals.get(binding.terminal)
+        if (!terminal) throw Error('An original terminal has no replacement.')
+        return { terminal, contact: binding.contact }
+      })
+      geometry = planExistingMount(item, next, { ...item.mount, contacts }).edit
+    } else {
+      checkClearance(item.id, nativeRigidPlacementGeometry(next, item))
+    }
+    emit('replaceCapacitor', item.schematic_instance, 'r' + next.revision, geometry)
+  } catch (failure) {
+    placementError.value = failure instanceof Error ? failure.message : 'The capacitor cannot be replaced at its current location.'
+  }
+}
 </script>
 
 <template>
@@ -1198,7 +1640,7 @@ function mountFlexible() {
         @set-view="direction => navigate(controller => controller.setViewOrientation(direction))"
         @reset-view="navigate(controller => controller.resetView())" />
       <WireContextMenu v-if="menu" :x="menu.x" :y="menu.y" :viewport-width="menu.width" :viewport-height="menu.height"
-        :can-paste="!!clipboard" :can-edit-selection="!!jumper" @action="wireMenuAction"
+        :can-paste="!!clipboard || hasGroupClipboard" :can-edit-selection="hasSelection" @action="wireMenuAction"
         @close="restore => { menu = undefined; if (restore) focus() }" />
     </div>
     <p v-if="graphicsError">{{ graphicsError }}</p>
@@ -1237,7 +1679,17 @@ function mountFlexible() {
         </template>
       </dl>
     </template>
-    <fieldset :disabled="disabled || !placement?.movable">
+    <template v-if="canRebuildLeads">
+      <button v-if="!rebuildPreview" type="button" :disabled="disabled" @click="previewLeadRebuild">Preview rebuilt leads</button>
+      <template v-else>
+        <button type="button" :disabled="disabled" @click="applyLeadRebuild">Apply rebuilt leads</button>
+        <button type="button" @click="rebuildPreview = undefined">Cancel lead rebuild</button>
+      </template>
+    </template>
+    <button v-if="replacementCapacitor" type="button" :disabled="disabled || !!rebuildPreview" @click="replaceCapacitor">
+      Replace with {{ replacementCapacitor.editor.displayName || replacementCapacitor.name }}
+    </button>
+    <fieldset :disabled="disabled || !!rebuildPreview || !placement?.movable">
       <legend>Translate by 1 mm</legend>
       <template v-for="(axis, index) in ['X', 'Y', 'Z']" :key="axis">
         <button type="button" @click="move(index, -1)">−{{ axis }}</button>
@@ -1245,7 +1697,7 @@ function mountFlexible() {
       </template>
     </fieldset>
     <button v-if="placement?.movable" type="button" :disabled="disabled" @click="rotate(placement, 1)">Rotate placement</button>
-    <button v-if="placement" type="button" :disabled="disabled"
+    <button v-if="placement" type="button" :disabled="disabled || !!rebuildPreview"
       @click="emit('edit', { kind: 'remove_assembly_instance', instance: placement.id })">
       Delete placement
     </button>

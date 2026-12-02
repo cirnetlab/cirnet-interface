@@ -1,7 +1,8 @@
 import {WebGLRenderer,PCFSoftShadowMap,Vector3,Vector4,Mesh,Box3,REVISION,Raycaster,Vector2} from 'three'
 import {createSceneManager} from '../../src/three/scene/SceneManager'
 import {getPartForType,historicalPartCatalog,physicalDescriptorForPart,getPartForModule} from '../../src/data/partCatalog'
-import type {CircuitGraph,CircuitModule} from '../../src/types/circuit'
+import type {SceneComponent} from '../../src/three/scene/SceneContent'
+import type {WirePresentation} from '../../src/types/circuit'
 import {createDepthRaycast} from './depth-raycast'
 const canvas=document.querySelector('canvas')!,renderer=new WebGLRenderer({canvas,antialias:true,alpha:false,preserveDrawingBuffer:true})
 renderer.setPixelRatio(Math.min(devicePixelRatio,2));renderer.shadowMap.enabled=true;renderer.shadowMap.type=PCFSoftShadowMap
@@ -12,15 +13,18 @@ canvas.addEventListener('pointerdown',event=>{if(event.isTrusted&&event.button==
 const gl=renderer.getContext(),ext=gl.getExtension('WEBGL_debug_renderer_info')
 const snapshot=()=>{renderer.render(manager.scene,manager.camera);const p=new Uint8Array(gl.drawingBufferWidth*gl.drawingBufferHeight*4);gl.readPixels(0,0,gl.drawingBufferWidth,gl.drawingBufferHeight,gl.RGBA,gl.UNSIGNED_BYTE,p);return p}
 const frame=()=>new Promise<void>(resolve=>{manager.requestRender();requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))})
-let graph:CircuitGraph,selected='DISPLAY'
+function setPlacements(next:SceneComponent[], wires:WirePresentation[] = []) {
+ placements=next;manager.syncScene(next,wires);renderer.shadowMap.needsUpdate=true
+}
+let placements:SceneComponent[],selected='DISPLAY'
 function fixture(historical=false){
  const types=[['DISPLAY','SEGMENT_SC5611EWA',0,0],['DOUBLE','SEGMENT_DC5611EWA',1.5,0],['QUAD','SEGMENT_CC5612EWA',3,0],['SCOPE','OSCILLOSCOPE',-5,-5],['GEN','GENERATOR',4,-5],['PSU','POWER_SUPPLY',9,-5]] as const
- const modules:CircuitModule[]=[{id:'BOARD',type:'BREADBOARD',position:{x:0,y:0,z:0}}]
+ const modules:SceneComponent[]=[{id:'BOARD',type:'BREADBOARD',position:{x:0,y:0,z:0}}]
  for(const[id,type,x,z]of types){const part=historical?historicalPartCatalog.find(p=>p.editorType===type)??getPartForType(type):getPartForType(type);modules.push({id,type,position:{x,y:0,z},...(part?{physicalDescriptor:physicalDescriptorForPart(part)}:{})})}
- graph={schema_version:'1.2',circuit_id:'depth-native',modules,connections:[]} as CircuitGraph;manager.syncGraph(graph);renderer.shadowMap.needsUpdate=true;return graph
+ setPlacements(modules);return placements
 }
 function pose(id:string,distance=30,azimuth=0,elevation=45){selected=id;const model=manager.models.get(id);if(!model)throw Error(`Missing ${id}`);const center=new Box3().setFromObject(model).getCenter(new Vector3());manager.resetView();manager.pan(center.x,center.z);const phi=elevation*Math.PI/180,theta=azimuth*Math.PI/180;manager.camera.position.copy(center).add(new Vector3(Math.sin(theta)*Math.cos(phi),Math.sin(phi),Math.cos(theta)*Math.cos(phi)).multiplyScalar(distance));manager.camera.up.set(0,elevation>=89.999?0:1,elevation>=89.999?-1:0);manager.camera.lookAt(center);manager.camera.updateMatrixWorld();manager.requestRender()}
-function metadata(){const c=manager.camera;return{threeRevision:REVISION,webglVersion:gl.getParameter(gl.VERSION),backend:ext?gl.getParameter(ext.UNMASKED_RENDERER_WEBGL):gl.getParameter(gl.RENDERER),depthBits:gl.getParameter(gl.DEPTH_BITS),drawingBuffer:[gl.drawingBufferWidth,gl.drawingBufferHeight],dpr:renderer.getPixelRatio(),near:c.near,far:c.far,position:c.position.toArray(),quaternion:c.quaternion.toArray(),frames,trustedRightDrags,graph}}
+function metadata(){const c=manager.camera;return{threeRevision:REVISION,webglVersion:gl.getParameter(gl.VERSION),backend:ext?gl.getParameter(ext.UNMASKED_RENDERER_WEBGL):gl.getParameter(gl.RENDERER),depthBits:gl.getParameter(gl.DEPTH_BITS),drawingBuffer:[gl.drawingBufferWidth,gl.drawingBufferHeight],dpr:renderer.getPixelRatio(),near:c.near,far:c.far,position:c.position.toArray(),quaternion:c.quaternion.toArray(),frames,trustedRightDrags,placements}}
 function polygon(mesh:Mesh,front:boolean,pad=.04){mesh.geometry.computeBoundingBox();mesh.updateWorldMatrix(true,false);const b=mesh.geometry.boundingBox!,p=pad;const points=front?[[b.min.x+p,b.min.y+p,b.max.z],[b.max.x-p,b.min.y+p,b.max.z],[b.max.x-p,b.max.y-p,b.max.z],[b.min.x+p,b.max.y-p,b.max.z]]:[[b.min.x+p,b.max.y,b.min.z+p],[b.max.x-p,b.max.y,b.min.z+p],[b.max.x-p,b.max.y,b.max.z-p],[b.min.x+p,b.max.y,b.max.z-p]];return points.map(p=>{const v=new Vector3(...p as[number,number,number]).applyMatrix4(mesh.matrixWorld).project(manager.camera);return[(v.x+1)*gl.drawingBufferWidth/2,(v.y+1)*gl.drawingBufferHeight/2]})}
 function inside(x:number,y:number,poly:number[][]){let odd=false;for(let i=0,j=poly.length-1;i<poly.length;j=i++){const a=poly[i],b=poly[j];if((a[1]>y)!==(b[1]>y)&&x<(b[0]-a[0])*(y-a[1])/(b[1]-a[1])+a[0])odd=!odd}return odd}
 interface PixelBounds {minX:number;minY:number;maxX:number;maxY:number}
@@ -193,8 +197,8 @@ async function proveLeakAnalysis(id=selected,glyphs=false,positiveControl=false)
 
 function setOn(on:boolean){
  const levels:Record<string,number>={}
- for(const module of graph.modules){const part=getPartForModule(module);if(part?.package.family!=='seven-segment')continue;const cathode=part.package.pins.some(pin=>pin.name.startsWith('CC'));for(const pin of part.package.pins){if(/^(CC|CA)\d*$/.test(pin.name))levels[`${module.id}.${pin.id}`]=pin.name.startsWith('CC')?0:1;else if(/^[a-g](\d+)?$|^DP(\d+)?$/.test(pin.name))levels[`${module.id}.${pin.id}`]=on?(cathode?1:0):(cathode?0:1)}}
- manager.setSimulationStates(Object.fromEntries(graph.modules.map(module=>[module.id,{state:on?'ON':'OFF'}])),levels)
+ for(const module of placements){const part=getPartForModule(module);if(part?.package.family!=='seven-segment')continue;const cathode=part.package.pins.some(pin=>pin.name.startsWith('CC'));for(const pin of part.package.pins){if(/^(CC|CA)\d*$/.test(pin.name))levels[`${module.id}.${pin.id}`]=pin.name.startsWith('CC')?0:1;else if(/^[a-g](\d+)?$|^DP(\d+)?$/.test(pin.name))levels[`${module.id}.${pin.id}`]=on?(cathode?1:0):(cathode?0:1)}}
+ manager.setSimulationStates(Object.fromEntries(placements.map(module=>[module.id,{state:on?'ON':'OFF'}])),levels)
  let lit=0;manager.scene.traverse(o=>{if(o instanceof Mesh&&o.userData.segment)for(const mat of Array.isArray(o.material)?o.material:[o.material])if('emissiveIntensity'in mat&&mat.emissiveIntensity>0)lit++});return lit
 }
 function compareGrid(){
@@ -210,17 +214,18 @@ function compareGrid(){
 }
 
 async function gridInvariant(){
- const saved=graph,baseline=snapshot(),results=[]
- const stages=[{name:'add',graph:{...saved,modules:[...saved.modules,{id:'DISTANT',type:'GENERATOR',position:{x:100,y:0,z:100}}]}},{name:'move',graph:{...saved,modules:saved.modules.map(module=>module.id==='SCOPE'?{...module,position:{x:-200,y:0,z:100}}:module)}},{name:'delete',graph:{...saved,modules:saved.modules.filter(module=>module.id!=='SCOPE')}},{name:'empty',graph:{...saved,modules:[],connections:[]}}]
- for(const stage of stages){graph=stage.graph as CircuitGraph;manager.syncGraph(graph);await frame();const image=snapshot();let changed=0;for(let y=730;y<880;y++)for(let x=300;x<Math.min(1500,gl.drawingBufferWidth);x++){const i=((gl.drawingBufferHeight-y-1)*gl.drawingBufferWidth+x)*4;if(Math.max(...[0,1,2].map(k=>Math.abs(image[i+k]-baseline[i+k])))>3)changed++}results.push({stage:stage.name,changed,metadata:metadata()})}
- graph=saved;manager.syncGraph(saved);await frame();return results
+ const saved=placements,baseline=snapshot(),results=[]
+ const stages=[{name:'add',placements:[...saved,{id:'DISTANT',type:'GENERATOR',position:{x:100,y:0,z:100}}]},{name:'move',placements:saved.map(module=>module.id==='SCOPE'?{...module,position:{x:-200,y:0,z:100}}:module)},{name:'delete',placements:saved.filter(module=>module.id!=='SCOPE')},{name:'empty',placements:[]}]
+ for(const stage of stages){setPlacements(stage.placements);await frame();const image=snapshot();let changed=0;for(let y=730;y<880;y++)for(let x=300;x<Math.min(1500,gl.drawingBufferWidth);x++){const i=((gl.drawingBufferHeight-y-1)*gl.drawingBufferWidth+x)*4;if(Math.max(...[0,1,2].map(k=>Math.abs(image[i+k]-baseline[i+k])))>3)changed++}results.push({stage:stage.name,changed,metadata:metadata()})}
+ setPlacements(saved);await frame();return results
 }
 function gridInk(){const visible=snapshot();manager.grid.visible=false;const hidden=snapshot();manager.grid.visible=true;snapshot();let ink=0;for(let i=0;i<visible.length;i+=4)if(Math.max(...[0,1,2].map(k=>Math.abs(visible[i+k]-hidden[i+k])))>2)ink++;return ink}
 
-Object.assign(window,{depthHarness:{manager,renderer,fixture,setGraph(next:CircuitGraph){graph=next;manager.syncGraph(next);renderer.shadowMap.needsUpdate=true},pose,metadata,frame,leaks,profileLeaks:async(id:string,glyphs=false)=>{
+Object.assign(window,{depthHarness:{manager,renderer,fixture,setPlacements,pose,metadata,frame,leaks,profileLeaks:async(id:string,glyphs=false)=>{
  const pass=()=>({drawMs:0,readMs:0,readBytes:0})
  const profile={original:pass(),diagnostic:pass(),restore:pass(),loopMs:0,rayCalls:0},started=performance.now()
  const leaksResult=await leaks(id,glyphs,undefined,false,undefined,profile)
  return {leaks:leaksResult,profile:{...profile,analysisMs:performance.now()-started}}
 },proveLeakAnalysis,setOn,compareGrid,gridInvariant,gridInk,setLegacyClips(){manager.camera.near=.005;manager.camera.far=150;manager.camera.updateProjectionMatrix()},setNear(value:number){manager.camera.near=value;manager.camera.updateProjectionMatrix()}}})
-fixture();pose('DISPLAY');await frame();renderer.shadowMap.autoUpdate=false;document.body.dataset.ready='true'
+if (!new URLSearchParams(location.search).has('gallery')) { fixture();pose('DISPLAY') }
+await frame();renderer.shadowMap.autoUpdate=false;document.body.dataset.ready='true'

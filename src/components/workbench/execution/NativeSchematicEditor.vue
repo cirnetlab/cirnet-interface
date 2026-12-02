@@ -4,6 +4,7 @@ import WorkbenchIcon from '../chrome/WorkbenchIcon.vue'
 import { fitSchematicCoordinates } from '../schematicLayout'
 import { useWorkspaceStore } from '../../../stores/workbench/workspace'
 import type { DesignEdit, NativeComponentVariant, NativeSchematic } from './nativeDesign'
+import { nativeEditableParameters } from './nativePackageParameters'
 
 const props = defineProps<{ design: NativeSchematic; variants: NativeComponentVariant[]; disabled: boolean; requestedPart?: { type: string } }>()
 const emit = defineEmits<{
@@ -34,7 +35,11 @@ const points = computed(() => props.design.points.filter(point => point.sheet ==
 const wires = computed(() => props.design.wires.filter(wire => wire.sheet === sheet.value))
 const annotations = computed(() => props.design.annotations?.filter(annotation => annotation.sheet === sheet.value) ?? [])
 const selected = computed(() => symbols.value.find(symbol => key(symbol) === selection.value))
-const parameters = computed(() => props.design.instances?.find(instance => instance.id === selected.value?.instance)?.parameters ?? [])
+const parameters = computed(() => {
+  const instance = props.design.instances?.find(instance => instance.id === selected.value?.instance)
+  return instance ? nativeEditableParameters(instance) : []
+})
+const parameterDrafts = ref(new Map<string, string>())
 const variantKey = (variant: Pick<NativeComponentVariant, 'library' | 'component' | 'revision' | 'variant'>) =>
   JSON.stringify([variant.library, variant.component, variant.revision, variant.variant])
 const selectedVariant = computed(() => props.variants.find(variant => variantKey(variant) === component.value))
@@ -82,6 +87,14 @@ watch(() => props.requestedPart, request => {
 watch(sheet, () => { selection.value = wireStart.value = wireEnd.value = annotationId.value = ''; annotationDraft.value = '' })
 watch(wiring, enabled => { if (!enabled) wireStart.value = wireEnd.value = '' })
 watch(selected, () => { controlId.value = '' })
+watch(() => selected.value?.instance, () => { parameterDrafts.value.clear() })
+watch(() => parameters.value.map(row => ({ ...row })), (next, previous) => {
+  for (const row of previous) {
+    if (!next.some(parameter => parameter.id === row.id && parameter.unit === row.unit && parameter.value === row.value)) {
+      parameterDrafts.value.delete(row.id)
+    }
+  }
+})
 watch(controlId, id => {
   controlWord.value = props.design.initial_controls?.find(
     row => row.instance === selected.value?.instance && row.control === id,
@@ -111,6 +124,12 @@ function saveAnnotation() {
   const id = annotation?.id ?? 'note-' + crypto.randomUUID()
   emit('edit', { kind: 'set_annotation', id, sheet: sheet.value, position_nm, text: annotationDraft.value })
   annotationId.value = id
+}
+
+function draftParameter(id: string, event: Event) {
+  const input = event.target as HTMLInputElement
+  parameterDrafts.value.set(id, input.value)
+  input.setCustomValidity('')
 }
 
 function changeParameter(parameter: { id: string; unit: string; value: string }, event: Event) {
@@ -296,7 +315,7 @@ function dropComponent(event: DragEvent) {
       <legend>Electrical properties for {{ selected?.reference }}</legend>
       <label v-for="parameter in parameters" :key="parameter.id">
         {{ parameter.id }} ({{ parameter.unit }})
-        <input :value="parameter.value" inputmode="decimal" @input="($event.target as HTMLInputElement).setCustomValidity('')"
+        <input :value="parameterDrafts.get(parameter.id) ?? parameter.value" inputmode="decimal" @input="draftParameter(parameter.id, $event)"
           @change="changeParameter(parameter, $event)">
       </label>
     </fieldset>

@@ -36,7 +36,7 @@ test('the electrolytic capacitor catalog selection has its own package and polar
   assert.throws(() => componentDesignTransition('GENERIC_CAPACITOR', { capacitorType: 'ELECTROLYTIC' }), /choose the capacitor family/i)
 })
 
-test.todo('Native capacitor design replacement pins the target package, remaps A/B to PLUS/MINUS, and round-trips atomically')
+// Capacitor replacement is covered by the native helper tests and e2e/workbench/flexible-placement.spec.ts.
 
 test('historical manual flexible pose and controls render with their pinned body dimensions', () => {
   const components = structuredClone(historicalFixture.modules) as ComponentPose[]

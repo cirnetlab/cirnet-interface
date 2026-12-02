@@ -1,108 +1,79 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { nextTick } from 'vue'
 import { Vector3 } from 'three'
-import { wireHarness } from '../helpers/wireHarness'
+import { nativeContact, nativeJumper, nativePlacement, renderedWire, wireHarness } from '../helpers/wireHarness'
 
-test('Ctrl and Meta toggle mixed module and wire selection without graph or history edits', async () => {
-  const h = wireHarness()
+const board = nativePlacement('board', 'BREADBOARD_630')
+const scope = nativePlacement('scope', 'OSCILLOSCOPE', { x: 0, y: 0, z: -4 })
+const second = nativePlacement('other', 'BREADBOARD_630', { x: 10, y: 0, z: 0 })
+const jumper = nativeJumper('wire', 'board', 'terminal:A:01', 'terminal:J:08')
+
+test('Ctrl and Meta toggle mixed native placement and wire selection without emitting a document edit', async () => {
+  const a = nativePlacement('A', 'CLOCK', { x: -2, y: 0, z: -6 })
+  const b = nativePlacement('B', 'LED', { x: 2, y: 0, z: -6 })
+  const h = await wireHarness({ tool: 'select', design: { kind: 'assembly', placements: [board, a, b], jumpers: [jumper] } })
   try {
-    const a = h.circuit.placeModule('CLOCK', { x: -2, y: 0, z: 0 })
-    const b = h.circuit.placeModule('LED', { x: 2, y: 0, z: 0 })
-    h.circuit.connectEndpoints(`${a}.OUT`, `${b}.IN`)
-    h.workspace.setTool('select'); await nextTick(); h.flush(); h.circuit.past = []
-    const graph = h.circuit.exportGraph()
-    const click = async (id: string, modifier: 'ctrlKey' | 'metaKey' | null) => {
-      const p = h.manager.project(h.manager.models.get(id)!.position)
-      const event = Object.assign(h.pointer(p.x, p.y), modifier ? { [modifier]: true } : {})
-      h.editor.pointerDown(event); h.editor.pointerUp(event); await nextTick()
+    const before = JSON.stringify(h.design.value)
+    const outlined = (id: string) => h.manager.scene.getObjectByName('native-assembly')!.children
+      .find(model => model.userData.assemblyId === id)?.children.some(child => child.userData.isOutline)
+    const wireSelected = () => h.manager.scene.getObjectByName('wire-tools')?.children.some(
+      child => child.name.startsWith('wire-multi-outline:') && child.visible,
+    )
+    const click = async (event: PointerEvent) => { h.down(event); h.up(event); await h.sync() }
+    const point = (id: string, modifier: Partial<PointerEvent> = {}) => {
+      const model = h.manager.scene.getObjectByName('native-assembly')!.children.find(part => part.userData.assemblyId === id)!
+      return h.eventAt(model.getWorldPosition(new Vector3()), modifier)
     }
-    await click(a, null)
-    await click(b, 'ctrlKey')
-    assert.deepEqual(h.workspace.selection.moduleIds, [a, b])
-    assert.equal(h.workspace.selectedModuleId, null)
-    // Mixed toggle is also the public selection path used by wire picking.
-    h.workspace.toggleWire(`${a}.OUT`, `${b}.IN`)
-    assert.deepEqual(h.workspace.selection.wires, [{ source: `${a}.OUT`, destination: `${b}.IN` }])
-    await click(a, 'metaKey')
-    assert.deepEqual(h.workspace.selection.moduleIds, [b])
-    h.workspace.toggleWire(`${a}.OUT`, `${b}.IN`)
-    assert.equal(h.workspace.selectedModuleId, b)
-    await click(b, null)
-    assert.deepEqual(h.workspace.selection, { moduleIds: [b], wires: [] })
-    h.editor.pointerDown(h.pointer(10, 10)); h.editor.pointerUp(h.pointer(10, 10)); await nextTick()
-    assert.deepEqual(h.workspace.selection, { moduleIds: [], wires: [] })
-    assert.equal(h.circuit.exportGraph(), graph); assert.equal(h.circuit.past.length, 0)
+    await click(point('A'))
+    await click(point('B', { ctrlKey: true }))
+    assert.equal(outlined('A'), true)
+    assert.equal(outlined('B'), true)
+    await click(h.wireEvent(renderedWire(jumper), { ctrlKey: true }))
+    assert.equal(wireSelected(), true)
+    await click(point('A', { metaKey: true }))
+    assert.equal(outlined('A'), false)
+    assert.equal(outlined('B'), true)
+    assert.equal(wireSelected(), true)
+    await click(h.wireEvent(renderedWire(jumper), { metaKey: true }))
+    assert.equal(wireSelected(), false)
+    await click(h.pointer(10, 10))
+    assert.equal(outlined('B'), false)
+    assert.equal(JSON.stringify(h.design.value), before)
+    assert.deepEqual(h.edits, [])
   } finally { h.dispose() }
 })
 
-test('marquee selects only components and wires when breadboard is partially intersected, leaving breadboard unselected', async () => {
-  const h = wireHarness()
+test('native marquee distinguishes a wire inside the rectangle from a partially enclosed board', async () => {
+  const h = await wireHarness({ design: { kind: 'assembly', placements: [board, scope], jumpers: [jumper] } })
   try {
-    const board = h.circuit.placeModule('BREADBOARD_630', { x: 0, y: 0, z: 0 })
-    const scope = h.circuit.placeModule('OSCILLOSCOPE', { x: 0, y: 0, z: -5 })
-    h.circuit.connectEndpoints(`${board}.contact:terminal:A:01`, `${board}.contact:terminal:J:08`)
-    await nextTick(); h.flush()
-    h.circuit.past = []
-    const graphBefore = h.circuit.exportGraph()
-
-    // Select only a region covering the jumper wire on the breadboard
-    const wireP1 = h.manager.project(h.manager.endpointPosition(`${board}.contact:terminal:A:01`)!)
-    const wireP2 = h.manager.project(h.manager.endpointPosition(`${board}.contact:terminal:J:08`)!)
-    const partialRect = {
-      left: Math.min(wireP1.x, wireP2.x) - 10,
-      right: Math.max(wireP1.x, wireP2.x) + 10,
-      top: Math.min(wireP1.y, wireP2.y) - 10,
-      bottom: Math.max(wireP1.y, wireP2.y) + 10,
-    }
-    const partialSelection = h.manager.selectInRect(partialRect)
-    assert.equal(partialSelection.wires.length, 1, 'wire inside the partial rect must be selected')
-    assert.ok(!partialSelection.moduleIds.includes(board), 'breadboard must NOT be selected when only partially enclosed or when selecting inner components')
-    assert.ok(!partialSelection.moduleIds.includes(scope), 'scope outside rect must NOT be selected')
-
-    // Selection does not mutate graph or history
-    assert.equal(h.circuit.exportGraph(), graphBefore)
-    assert.equal(h.circuit.past.length, 0)
-
-    // Breadboard remains directly pickable
-    const p = h.manager.project(h.manager.models.get(board)!.position)
-    assert.equal(h.manager.pick(p.x, p.y)?.kind, 'module')
+    const before = JSON.stringify(h.design.value)
+    const a = h.endpointEvent(nativeContact('board', 'terminal:A:01'))
+    const b = h.endpointEvent(nativeContact('board', 'terminal:J:08'))
+    const partial = h.manager.selectAssemblyInRect({
+      left: Math.min(a.clientX, b.clientX) - 10, right: Math.max(a.clientX, b.clientX) + 10,
+      top: Math.min(a.clientY, b.clientY) - 10, bottom: Math.max(a.clientY, b.clientY) + 10,
+    })
+    assert.deepEqual(partial.wires, [renderedWire(jumper)])
+    assert.deepEqual(partial.moduleIds, [])
+    const full = h.manager.selectAssemblyInRect({ left: 0, top: 0, right: 1000, bottom: 700 })
+    assert.deepEqual(full.moduleIds, ['board', 'scope'])
+    assert.deepEqual(full.wires, [renderedWire(jumper)])
+    assert.equal(JSON.stringify(h.design.value), before)
+    assert.deepEqual(h.edits, [])
   } finally { h.dispose() }
 })
 
-test('marquee selects breadboard when fully enclosed, including inner wires and external instruments like oscilloscope', async () => {
-  const h = wireHarness()
+test('native marquee selects only the fully enclosed board', async () => {
+  const h = await wireHarness({ design: { kind: 'assembly', placements: [board, second] } })
   try {
-    const board = h.circuit.placeModule('BREADBOARD_630', { x: 0, y: 0, z: 0 })
-    const scope = h.circuit.placeModule('OSCILLOSCOPE', { x: 0, y: 0, z: -4 })
-    h.circuit.connectEndpoints(`${board}.contact:terminal:A:01`, `${board}.contact:terminal:J:08`)
-    await nextTick(); h.flush()
-
-    // Full screen rect completely encloses the breadboard, wire and oscilloscope
-    const fullSelection = h.manager.selectInRect({ left: 0, top: 0, right: 1000, bottom: 700 })
-    assert.ok(fullSelection.moduleIds.includes(board), 'breadboard must be selected when marquee fully encloses it')
-    assert.ok(fullSelection.moduleIds.includes(scope), 'oscilloscope inside marquee must be selected')
-    assert.equal(fullSelection.wires.length, 1, 'wire inside marquee must be selected')
-  } finally { h.dispose() }
-})
-
-test('marquee with multiple breadboards selects only the fully enclosed breadboard', async () => {
-  const h = wireHarness()
-  try {
-    // Board 1 centered at (0, 0, 0), Board 2 placed at (10, 0, 0)
-    const board1 = h.circuit.placeModule('BREADBOARD_630', { x: 0, y: 0, z: 0 })
-    const board2 = h.circuit.placeModule('BREADBOARD_630', { x: 10, y: 0, z: 0 })
-    await nextTick(); h.flush()
-
-    // Calculate projected bounds of board 1
-    const b1 = h.manager.models.get(board1)!
-    const pts = (b1.userData.selectionProfile as [number, number][]).map(([x, z]) => h.manager.project(b1.localToWorld(new Vector3(x, 0, z))))
-    const minX = Math.min(...pts.map(p => p.x)), maxX = Math.max(...pts.map(p => p.x))
-    const minY = Math.min(...pts.map(p => p.y)), maxY = Math.max(...pts.map(p => p.y))
-    const rect1 = { left: minX - 10, top: minY - 10, right: maxX + 10, bottom: maxY + 10 }
-    const sel = h.manager.selectInRect(rect1)
-
-    assert.ok(sel.moduleIds.includes(board1), 'fully enclosed board 1 must be selected')
-    assert.ok(!sel.moduleIds.includes(board2), 'board 2 outside marquee must NOT be selected')
+    const root = h.manager.scene.getObjectByName('native-assembly')!
+    const first = root.children.find(model => model.userData.assemblyId === 'board')!
+    const points = (first.userData.selectionProfile as [number, number][]).map(([x, z]) =>
+      h.manager.project(first.localToWorld(new Vector3(x, 0, z))))
+    const result = h.manager.selectAssemblyInRect({
+      left: Math.min(...points.map(p => p.x)) - 10, right: Math.max(...points.map(p => p.x)) + 10,
+      top: Math.min(...points.map(p => p.y)) - 10, bottom: Math.max(...points.map(p => p.y)) + 10,
+    })
+    assert.deepEqual(result.moduleIds, ['board'])
   } finally { h.dispose() }
 })

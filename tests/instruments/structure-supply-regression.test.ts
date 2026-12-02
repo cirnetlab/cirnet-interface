@@ -8,6 +8,8 @@ import { createSceneManager } from '../../src/three/scene/SceneManager'
 import type { AssemblyPlacementView } from '../../src/three/scene/AssemblyScene'
 import { defaultWireVisual } from '../../src/wires/presentation/wireVisual'
 import { supplyControlValue } from '../../src/three/instruments/PowerSupplyModel'
+import type { NativeAssembly, NativeSchematic } from '../../src/components/workbench/execution/nativeDesign'
+import { nativeContact, nativePlacement, wireHarness } from '../helpers/wireHarness'
 
 test('DC source dispatch restores the detailed Structure assembly without changing its electrical identity', () => {
   const module = { id: 'PS', type: 'DC_SUPPLY', properties: { voltage: 5, power_on: true } }
@@ -104,4 +106,41 @@ test('DC voltage preview and saved native setpoints reuse the panel and keep the
   } finally { manager.dispose() }
 })
 
-test.todo('releasing the 3D supply knob commits exactly one native setpoint and Undo/Redo preserves the physical link')
+test('3D supply knob cancellation restores its display and release requests one native setpoint', async () => {
+  const instance = 'supply', schematicInstance = 'PS1'
+  const supply = { ...nativePlacement(instance, 'CIRNET-DC-SUPPLY'), schematic_instance: schematicInstance }
+  const board = nativePlacement('BB', 'BREADBOARD_100', { x: -6, y: 0, z: 0 })
+  const design: NativeAssembly = { kind: 'assembly', placements: [supply, board],
+    physical_links: [{ id: 'plus-wire', start: { kind: 'port', instance, port: 'PLUS' },
+      end: nativeContact(board.id, 'rail:positive:01') }] }
+  const drawing: NativeSchematic = { kind: 'schematic', sheets: [], symbols: [], points: [], wires: [],
+    instances: [{ id: schematicInstance, reference: 'PS1', library: 'cirnet-standard', component: 'CIRNET-DC-SUPPLY',
+      revision: 'r1', variant: 'standard', parameters: [] }] }
+  const original = structuredClone(design)
+  const h = await wireHarness({ design, drawing, tool: 'select' })
+  try {
+    const root = h.manager.scene.getObjectByName('native-assembly')!
+    const model = root.children.find(child => child.userData.assemblyId === instance)!
+    const knob = model.getObjectByName('supply-knob-0')!
+    const display = model.getObjectByName('supply-display')!
+    h.manager.camera.position.copy(model.localToWorld(new Vector3(0, 1.5, 9)))
+    h.manager.camera.lookAt(model.localToWorld(new Vector3(0, 1.5, 0)))
+    h.manager.camera.updateMatrixWorld()
+    const start = h.manager.project(knob.localToWorld(new Vector3(0, 0, .11)))
+    assert.deepEqual(h.manager.pickAssemblySupplyControl(start.x, start.y), { id: instance, control: 'voltage_v' })
+    const press = () => h.pointer(start.x, start.y, { type: 'pointerdown' })
+    const move = () => h.pointer(start.x + 20, start.y, { type: 'pointermove' })
+    h.down(press()); h.move(move())
+    assert.deepEqual(display.userData.settings, [true, 6, null])
+    assert.deepEqual(h.schematicEdits, [])
+    h.up(h.pointer(start.x + 20, start.y, { type: 'pointercancel' }))
+    assert.deepEqual(display.userData.settings, [true, 5, null])
+    assert.deepEqual(h.schematicEdits, [])
+    h.down(press()); h.move(move())
+    h.up(h.pointer(start.x + 20, start.y, { type: 'pointerup' }))
+    assert.deepEqual(h.schematicEdits, [{ kind: 'set_component_parameter', instance: schematicInstance,
+      parameter: 'voltage', unit: 'volt', value: '6' }])
+    assert.deepEqual(h.design.value, original)
+    assert.deepEqual(h.edits, [])
+  } finally { h.dispose() }
+})

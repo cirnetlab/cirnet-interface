@@ -13,7 +13,7 @@ use cirnet_project_manager::format::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 const MAX_MEMORY_BYTES: usize = 256;
 const REQUESTED_CURRENT_LIMIT: &str = "cirnet.requested-current-limit-ampere";
@@ -203,6 +203,46 @@ fn update_physical_links(
     Ok(())
 }
 
+pub(crate) fn remap_physical_ports<'a>(
+    assembly: &mut Assembly,
+    instance: &Id,
+    map: impl Fn(&str) -> Option<&'a str>,
+) -> Result<(), String> {
+    let Some(properties) = &assembly.extensions else {
+        return Ok(());
+    };
+    let Some(source) = properties.values().get(ASSEMBLY_PHYSICAL_LINKS_EXTENSION) else {
+        return Ok(());
+    };
+    let mut links = serde_json::from_value::<Vec<PhysicalLink>>(source.clone())
+        .map_err(|error| error.to_string())?;
+    let mut changed = false;
+    for link in &mut links {
+        for endpoint in [&mut link.start, &mut link.end] {
+            if let PhysicalEndpoint::Port {
+                instance: owner,
+                port,
+            } = endpoint
+                && owner == instance.as_str()
+            {
+                *port = map(port)
+                    .ok_or("Unknown physical port on the original capacitor.")?
+                    .into();
+                changed = true;
+            }
+        }
+    }
+    if changed {
+        let mut values = properties.values().clone();
+        values.insert(
+            ASSEMBLY_PHYSICAL_LINKS_EXTENSION.into(),
+            serde_json::to_value(links).map_err(|error| error.to_string())?,
+        );
+        assembly.extensions = Some(Properties::new(values).map_err(|error| error.to_string())?);
+    }
+    Ok(())
+}
+
 fn remove_assembly_instance(
     document: &mut EngineeringDocument,
     instance: &Id,
@@ -330,6 +370,153 @@ fn transform_point(matrix: &[[f64; 4]; 4], point: [f64; 3]) -> [f64; 3] {
     })
 }
 
+fn local_offset(matrix: &[[f64; 4]; 4], delta: [f64; 3]) -> Result<[f64; 3], String> {
+    let columns = [0, 1, 2].map(|column| [matrix[0][column], matrix[1][column], matrix[2][column]]);
+    let cross =
+        |[a, b, c]: [f64; 3], [x, y, z]: [f64; 3]| [b * z - c * y, c * x - a * z, a * y - b * x];
+    let dot = |a: [f64; 3], b: [f64; 3]| a.into_iter().zip(b).map(|(a, b)| a * b).sum::<f64>();
+    let dual = [
+        cross(columns[1], columns[2]),
+        cross(columns[2], columns[0]),
+        cross(columns[0], columns[1]),
+    ];
+    let determinant = dot(columns[0], dual[0]);
+    if determinant == 0. || !determinant.is_finite() {
+        return Err("The parent frame cannot be inverted.".into());
+    }
+    Ok(dual.map(|axis| dot(axis, delta) / determinant))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AssemblyInstanceCopy {
+    source: Id,
+    instance: Id,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AssemblyLinkCopy {
+    link: PhysicalLink,
+    route: Option<JumperRoute>,
+}
+
+fn copy_assembly_selection(
+    document: &mut EngineeringDocument,
+    instances: Vec<AssemblyInstanceCopy>,
+    links: Vec<AssemblyLinkCopy>,
+    delta_mm: [f64; 3],
+) -> Result<(), String> {
+    if instances.is_empty() && links.is_empty() {
+        return Err("Select assembly placements or links to copy.".into());
+    }
+    let mut candidate = document.clone();
+    let assembly = match &mut candidate {
+        EngineeringDocument::Assembly(assembly) => assembly,
+        EngineeringDocument::AuthoredAssembly(authored) => &mut authored.assembly,
+        _ => return Err("Selection copying requires a native assembly.".into()),
+    };
+    let mapped: HashMap<_, _> = instances
+        .iter()
+        .map(|row| (&row.source, &row.instance))
+        .collect();
+    let target_ids: HashSet<_> = instances.iter().map(|row| &row.instance).collect();
+    if mapped.len() != instances.len()
+        || target_ids.len() != instances.len()
+        || assembly
+            .instances
+            .iter()
+            .any(|row| target_ids.contains(&row.id))
+    {
+        return Err("Copy requires distinct source and new instance IDs.".into());
+    }
+    let mut copies = Vec::with_capacity(instances.len());
+    let mut world = None;
+    for row in &instances {
+        let mut placement = assembly
+            .instances
+            .iter()
+            .find(|item| item.id == row.source)
+            .ok_or("Copied assembly instance unavailable.")?
+            .clone();
+        placement.id = row.instance.clone();
+        let offset = if let Some(parent) = &placement.parent {
+            if let Some(copy_parent) = mapped.get(parent) {
+                placement.parent = Some((*copy_parent).clone());
+                [0.; 3]
+            } else if placement
+                .extensions
+                .as_ref()
+                .is_some_and(|properties| properties.values().contains_key(BOARD_ANNOTATION))
+            {
+                if world.is_none() {
+                    world = Some(
+                        assembly
+                            .world_transforms(None)
+                            .map_err(|failure| failure.to_string())?,
+                    );
+                }
+                let parent_pose = world
+                    .as_ref()
+                    .and_then(|poses| poses.get(parent))
+                    .ok_or("Annotation parent frame unavailable.")?;
+                local_offset(parent_pose, delta_mm)?
+            } else {
+                return Err("Copy the parent frame with its selected child.".into());
+            }
+        } else {
+            delta_mm
+        };
+        for (coordinate, delta) in placement.transform.translation_mm.iter_mut().zip(offset) {
+            *coordinate += delta;
+        }
+        copies.push(placement);
+    }
+    assembly.instances.extend(copies);
+    if let EngineeringDocument::AuthoredAssembly(authored) = &mut candidate {
+        if let Some(rows) = &mut authored.boards {
+            let copies = rows
+                .iter()
+                .filter_map(|row| {
+                    let mut copy = row.clone();
+                    copy.instance = (*mapped.get(&row.instance)?).clone();
+                    Some(copy)
+                })
+                .collect::<Vec<_>>();
+            rows.extend(copies);
+        }
+        if let Some(rows) = &mut authored.parts {
+            let copies = rows
+                .iter()
+                .filter_map(|row| {
+                    let mut copy = row.clone();
+                    copy.instance = (*mapped.get(&row.instance)?).clone();
+                    Some(copy)
+                })
+                .collect::<Vec<_>>();
+            rows.extend(copies);
+        }
+        if let Some(rows) = &mut authored.mounts {
+            let copies = rows
+                .iter()
+                .filter_map(|row| {
+                    let mut copy = row.clone();
+                    copy.instance = (*mapped.get(&row.instance)?).clone();
+                    copy.board = (*mapped.get(&row.board)?).clone();
+                    Some(copy)
+                })
+                .collect::<Vec<_>>();
+            rows.extend(copies);
+        }
+    }
+    for AssemblyLinkCopy { link, route } in links {
+        add_physical_link(&mut candidate, link, route, None)?;
+    }
+    candidate.validate().map_err(|error| error.to_string())?;
+    *document = candidate;
+    Ok(())
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum DesignEdit {
@@ -401,6 +588,13 @@ pub(crate) enum DesignEdit {
     RemoveAssemblySelection {
         instances: Vec<Id>,
         jumpers: Vec<Id>,
+    },
+    CopyAssemblySelection {
+        instances: Vec<AssemblyInstanceCopy>,
+        links: Vec<AssemblyLinkCopy>,
+        schematic: Option<Id>,
+        #[serde(deserialize_with = "crate::assembly::coordinates")]
+        delta_mm: [f64; 3],
     },
     RotateInstance {
         instance: Id,
@@ -575,6 +769,15 @@ pub(crate) fn place_component(
 
 impl DesignEdit {
     pub(crate) fn apply(self, document: &mut EngineeringDocument) -> Result<(), String> {
+        if let Self::CopyAssemblySelection {
+            instances,
+            links,
+            delta_mm,
+            ..
+        } = self
+        {
+            return copy_assembly_selection(document, instances, links, delta_mm);
+        }
         if let Self::PlaceBoardAnnotation {
             instance,
             board,
@@ -725,7 +928,28 @@ impl DesignEdit {
             if unique.is_empty() {
                 return Err("Select assembly placements to move.".into());
             }
-            for instance in unique {
+            let assembly = match document {
+                EngineeringDocument::Assembly(assembly) => &*assembly,
+                EngineeringDocument::AuthoredAssembly(authored) => &authored.assembly,
+                _ => return Err("Selection movement requires a native assembly.".into()),
+            };
+            let mut roots = Vec::with_capacity(unique.len());
+            for instance in &unique {
+                let placement = assembly
+                    .instances
+                    .iter()
+                    .find(|part| &part.id == instance)
+                    .ok_or("Assembly instance unavailable.")?;
+                if !board_annotation(placement)
+                    || placement
+                        .parent
+                        .as_ref()
+                        .is_none_or(|parent| !unique.contains(parent))
+                {
+                    roots.push(instance.clone());
+                }
+            }
+            for instance in roots {
                 Self::MoveInstance { instance, delta_mm }.apply(document)?;
             }
             return Ok(());
@@ -1071,15 +1295,29 @@ impl DesignEdit {
                 "Only free, unconstrained assembly placements can be transformed here.".into(),
             );
         }
-        let placement = assembly
+        let index = assembly
             .instances
-            .iter_mut()
-            .find(|part| &part.id == instance)
-            .ok_or_else(|| "Assembly instance unavailable.".to_string())?;
-        match self {
+            .iter()
+            .position(|part| &part.id == instance)
+            .ok_or("Assembly instance unavailable.")?;
+        let offset = match self {
             Self::MoveInstance { delta_mm, .. } => {
-                for (coordinate, delta) in
-                    placement.transform.translation_mm.iter_mut().zip(delta_mm)
+                match assembly.instances[index].parent.as_ref() {
+                    Some(parent) => local_offset(
+                        &assembly
+                            .world_transforms(None)
+                            .map_err(|error| error.to_string())?[parent],
+                        delta_mm,
+                    )?,
+                    None => delta_mm,
+                }
+            }
+            _ => [0.; 3],
+        };
+        let placement = &mut assembly.instances[index];
+        match self {
+            Self::MoveInstance { .. } => {
+                for (coordinate, delta) in placement.transform.translation_mm.iter_mut().zip(offset)
                 {
                     *coordinate += delta;
                 }
@@ -1347,13 +1585,22 @@ fn merge_nets(
     Ok(retained_id)
 }
 
+fn board_annotation(placement: &AssemblyInstance) -> bool {
+    placement.component.is_none()
+        && placement.schematic.is_none()
+        && placement
+            .extensions
+            .as_ref()
+            .is_some_and(|properties| properties.values().contains_key(BOARD_ANNOTATION))
+}
+
 fn fixed_placements(assembly: &Assembly) -> HashSet<&Id> {
     let mut fixed = constrained_placements(assembly);
     fixed.extend(
         assembly
             .instances
             .iter()
-            .filter(|part| part.parent.is_some())
+            .filter(|part| part.parent.is_some() && !board_annotation(part))
             .map(|part| &part.id),
     );
     fixed
@@ -1526,6 +1773,81 @@ fn assembly_view(
 mod tests {
     use super::*;
     use cirnet_project_manager::format::Limits;
+
+    #[test]
+    fn copying_an_assembly_selection_preserves_authored_data_and_rejects_a_stale_batch() {
+        let mut document = EngineeringDocument::AuthoredAssembly(serde_json::from_value(json!({
+            "assembly":{"name":"Workbench","instances":[
+                {"id":"scope","transform":{"translation_mm":[1,2,3],"rotation_xyzw":[0,0,0,1],"scale":[1,1,1]},
+                 "extensions":{"cirnet.bench-instrument":"OSCILLOSCOPE"}},
+                {"id":"generator","transform":{"translation_mm":[11,4,8],"rotation_xyzw":[0,0,0,1],"scale":[1,1,1]},
+                 "extensions":{"cirnet.bench-instrument":"GENERATOR"}}
+            ]}
+        })).unwrap());
+        let edit = |second| {
+            serde_json::from_value::<DesignEdit>(json!({
+            "kind":"copy_assembly_selection",
+            "instances":[{"source":"scope","instance":"scope-copy"},{"source":second,"instance":"generator-copy"}],
+            "links":[],
+            "delta_mm":[8,0,5]
+        })).unwrap()
+        };
+        let before = document.clone();
+        assert!(edit("missing").apply(&mut document).is_err());
+        assert_eq!(document, before);
+        edit("generator").apply(&mut document).unwrap();
+        let EngineeringDocument::AuthoredAssembly(authored) = document else {
+            panic!()
+        };
+        let rows = authored.assembly.instances;
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[2].transform.translation_mm, [9., 2., 8.]);
+        assert_eq!(rows[3].transform.translation_mm, [19., 4., 13.]);
+        assert_eq!(rows[2].extensions, rows[0].extensions);
+        assert_eq!(rows[3].extensions, rows[1].extensions);
+    }
+
+    #[test]
+    fn moving_a_board_annotation_uses_its_parent_frame_and_moves_once_with_the_board() {
+        let turn = std::f64::consts::FRAC_1_SQRT_2;
+        let assembly: Assembly = serde_json::from_value(json!({
+            "name":"Workbench",
+            "instances":[
+                {"id":"board","transform":{
+                    "translation_mm":[15.0,1.0,3.0],"rotation_xyzw":[0.0,turn,0.0,turn],
+                    "scale":[1.0,1.0,1.0]}},
+                {"id":"note","parent":"board","transform":{
+                    "translation_mm":[3.0,5.0,7.0],"rotation_xyzw":[0.0,0.0,0.0,1.0],"scale":[1.0,1.0,1.0]},
+                 "extensions":{"cirnet.board-annotation":{"version":1,"text":"5 V","fontSizeMm":4,
+                    "textColor":"#123456","backgroundColor":"#ffffff","paddingMm":1}}}
+            ]
+        })).unwrap();
+        let id = |name| Id::new(name).unwrap();
+        let note = id("note");
+        let board = id("board");
+        let world_x = |document: &EngineeringDocument| {
+            let EngineeringDocument::Assembly(assembly) = document else {
+                unreachable!()
+            };
+            assembly.world_transforms(None).unwrap()[&note][0][3]
+        };
+        let mut document = EngineeringDocument::Assembly(assembly);
+        let before = world_x(&document);
+        DesignEdit::MoveInstance {
+            instance: note.clone(),
+            delta_mm: [2., 0., 0.],
+        }
+        .apply(&mut document)
+        .unwrap();
+        assert!((world_x(&document) - before - 2.).abs() < 1e-10);
+        DesignEdit::MoveInstances {
+            instances: vec![note.clone(), board],
+            delta_mm: [3., 0., 0.],
+        }
+        .apply(&mut document)
+        .unwrap();
+        assert!((world_x(&document) - before - 5.).abs() < 1e-10);
+    }
 
     #[test]
     fn removing_a_board_preserves_the_note_world_pose() {

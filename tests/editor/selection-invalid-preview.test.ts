@@ -1,111 +1,80 @@
-import { test } from 'node:test'
+import test from 'node:test'
 import assert from 'node:assert/strict'
-import { nextTick } from 'vue'
-import { Mesh, MeshStandardMaterial } from 'three'
-import { wireHarness } from '../helpers/wireHarness'
-import type { CircuitGraph, Point3 } from '../../src/types/circuit'
-import { buildPasteCandidate, PasteCandidateError } from '../../src/editor/batchCommands'
-import { captureSelectionClipboard } from '../../src/editor/selection/selectionClipboard'
+import { Mesh, MeshStandardMaterial, Vector3 } from 'three'
 import { createSelectionPreview } from '../../src/three/selection/SelectionPreview'
 import { buildSelectionGhostRoutes } from '../../src/three/selection/SelectionGhostRoutes'
-import { defaultWireVisual } from '../../src/wires/presentation/wireVisual'
+import { nativeContact, nativeJumper, nativePlacement, renderedWire, wireHarness } from '../helpers/wireHarness'
+import type { Point3 } from '../../src/types/circuit'
 
-const near = (a: Point3, b: Point3) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z) < 1e-7
-const ghostMeshes = (h: ReturnType<typeof wireHarness>) => {
-  const meshes: Mesh[] = []
-  h.manager.scene.traverse(object => { if (object instanceof Mesh && object.name === 'wire-duplicate-preview' && object.visible) meshes.push(object) })
-  return meshes
-}
+const near = (a: Point3, b: Point3) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z) < 1e-6
 const sourceOf = (mesh: Mesh) => (mesh.userData.route as { points: Point3[] }).points[0]
 
-test('an invalid end-of-board wire ghost stays rigid at the chosen contact and follows an off-board cursor', async () => {
-  const h = wireHarness()
-  try {
-    const board = h.circuit.placeModule('BREADBOARD_630', { x: 0, y: 0, z: 0 })
-    const wire = { source: `${board}.contact:terminal:A:01`, destination: `${board}.contact:terminal:J:08` }
-    h.circuit.connectEndpoints(wire.source, wire.destination,{...defaultWireVisual(),routeMode:'FREE'})
-    await nextTick(); h.flush(); h.circuit.past = []
-    const api = h.editor.wireRouting
-    api.openContextMenu(0, 0, wire); api.menuDuplicate()
-    const before = h.circuit.snapshot(), target = `${board}.contact:terminal:A:63`, expected = h.manager.endpointPosition(target)!
-    api.previewPointerMove(h.endpointEvent(target))
-    assert.equal(api.duplicatePreviewState.value.valid, false)
-    let ghost = ghostMeshes(h)[0]
-    assert.ok(ghost); assert.ok(near(sourceOf(ghost), expected), 'invalid wire source must stay at the attempted contact instead of jumping to the copied source')
-    assert.equal((ghost.material as MeshStandardMaterial).color.getHexString(), 'f16365')
-    const cursorEvent = h.pointer(970, 80), cursor = h.manager.placementPoint(970, 80)!
-    assert.ok(cursor)
-    api.previewPointerMove(cursorEvent)
-    ghost = ghostMeshes(h)[0]
-    assert.ok(near(sourceOf(ghost), cursor), 'invalid wire source must follow the world cursor without fabricating a contact')
-    assert.equal(api.duplicatePreviewState.value.valid, false); assert.equal(api.commitDuplicatePreview(), false)
-    assert.equal(h.circuit.snapshot(), before); assert.equal(h.circuit.past.length, 0)
-    api.previewPointerMove(h.endpointEvent(`${board}.contact:terminal:A:05`))
-    assert.equal(api.duplicatePreviewState.value.valid, true)
-    assert.equal(ghostMeshes(h).length, 1)
-  } finally { h.dispose() }
-})
+function ghostMeshes(parent: { traverse(callback: (object: unknown) => void): void }) {
+  const meshes: Mesh[] = []
+  parent.traverse(object => { if (object instanceof Mesh && object.name === 'wire-duplicate-preview') meshes.push(object) })
+  return meshes
+}
 
-test('invalid mixed-group wire ghosts and module bodies share the attempted contact transform', async () => {
-  const h = wireHarness()
+test('invalid mixed-group ghosts stay at the attempted contact and follow off-board pointer motion', async () => {
+  const board = nativePlacement('BB', 'BREADBOARD_630')
+  const resistor = nativePlacement('R', 'GENERIC_RESISTOR', { x: -2, y: 0.2, z: 2 })
+  const route = nativeJumper('J', 'BB', 'terminal:A:01', 'terminal:J:08')
+  const h = await wireHarness({ tool: 'select', design: { kind: 'assembly', placements: [board, resistor], jumpers: [route] } })
   try {
-    const board = h.circuit.placeModule('BREADBOARD_630', { x: 0, y: 0, z: 0 })
-    const led = h.circuit.placeModule('LED', { x: -8, y: 0, z: 3 })
-    const wires = [
-      { source: `${board}.contact:terminal:A:01`, destination: `${board}.contact:terminal:J:08` },
-      { source: `${board}.contact:terminal:B:02`, destination: `${board}.contact:terminal:I:09` },
-    ]
-    for (const wire of wires) h.circuit.connectEndpoints(wire.source, wire.destination)
-    await nextTick(); h.flush(); h.circuit.past = []
-    h.workspace.setSelection({ moduleIds: [led], wires }); h.editor.wireRouting.menuDuplicate()
-    const before = h.circuit.snapshot()
-    h.editor.wireRouting.previewPointerMove(h.endpointEvent(`${board}.contact:terminal:A:63`))
-    assert.equal(h.editor.wireRouting.duplicatePreviewState.value.valid, false)
-    const ghosts = ghostMeshes(h)
-    assert.equal(ghosts.length, 2)
-    assert.ok(near(sourceOf(ghosts[0]), h.manager.endpointPosition(`${board}.contact:terminal:A:63`)!))
-    assert.ok(Math.abs(sourceOf(ghosts[1]).x - sourceOf(ghosts[0]).x - .13) < 1e-7)
+    const model = h.eventAt({ x: -2, y: 0.2, z: 2 })
+    h.down(model); h.up(model); await h.sync()
+    const { start, end } = h.manager.wireRoute(renderedWire(route))!.segments.find(value => value.start.x !== value.end.x)!
+    const wire = h.eventAt(new Vector3(start.x + end.x, start.y + end.y, start.z + end.z).multiplyScalar(0.5), { ctrlKey: true })
+    assert.equal(h.manager.pick(wire.clientX, wire.clientY)?.kind, 'wire')
+    h.down(wire); h.up(wire); await h.sync()
+    h.dispatch('onContextmenu', model); await h.sync()
+    h.click('Duplicate selection'); await h.sync()
+    const target = h.endpointEvent(nativeContact('BB', 'terminal:A:63'))
+    h.move(target); await h.sync()
     const projection = h.manager.scene.getObjectByName('selection-duplicate-preview')!
-    const body = projection.children.find(child => child.userData.type === 'LED')!
-    assert.ok(body); assert.ok(Math.abs(body.position.x - .06) < 1e-7)
     assert.equal(projection.userData.valid, false)
-    assert.equal(h.editor.wireRouting.commitDuplicatePreview(), false)
-    assert.equal(h.circuit.snapshot(), before); assert.equal(h.circuit.past.length, 0)
-    h.editor.wireRouting.cancelDuplicatePreview()
-    assert.equal(ghostMeshes(h).length, 0)
+    const ghosts = ghostMeshes(projection)
+    assert.equal(ghosts.length, 1)
+    const position = h.manager.endpointPosition(renderedWire(nativeJumper('target', 'BB', 'terminal:A:63', 'terminal:B:62')).source)!
+    assert.ok(near(sourceOf(ghosts[0]), position))
+    assert.equal((ghosts[0].material as MeshStandardMaterial).color.getHexString(), 'f16365')
+    const body = projection.children.find(child => child.userData.type === 'GENERIC_RESISTOR')!
+    assert.ok(body)
+    assert.ok(near(body.position, { x: -2 + 62 * .13, y: .2, z: 2 }))
+    const offBoard = h.eventAt(new Vector3(5, position.y, -2))
+    h.move(offBoard); await h.sync()
+    assert.ok(near(sourceOf(ghostMeshes(projection)[0]), { x: 5, y: position.y, z: -2 }))
+    h.down(offBoard)
+    assert.equal(h.edits.length, 0)
+    h.key('Escape'); await h.sync()
+    assert.equal(projection.visible, false)
   } finally { h.dispose() }
 })
 
-test('invalid multiwire projection survives deleted originals, reuses its renderers and disposes their resources once', () => {
-  const graph: CircuitGraph = { schema_version: '1.0', circuit_id: 'deleted-source', modules: [{ id: 'BB', type: 'BREADBOARD_630' }], connections: [
+test('captured multiwire geometry survives deleted originals and disposes its resources once', () => {
+  const components = [{ id: 'BB', type: 'BREADBOARD_630' }]
+  const wires = [
     { source: 'BB.contact:terminal:A:01', destination: 'BB.contact:terminal:J:08' },
     { source: 'BB.contact:terminal:B:02', destination: 'BB.contact:terminal:I:09' },
-  ] }
-  const snapshot = captureSelectionClipboard(graph, { moduleIds: [], wires: graph.connections })!
-  const current = { ...graph, connections: [] }, before = JSON.stringify(current)
+  ]
   const preview = createSelectionPreview()
-  const errorAt = (targetContact: string) => {
-    let error: unknown
-    try { buildPasteCandidate(current, snapshot, { targetContact }) } catch (caught) { error = caught }
-    assert.ok(error instanceof PasteCandidateError)
-    return error
-  }
-  const show = (error: PasteCandidateError) => preview.show(error.previewGraph.modules, error.previewGraph.connections, error.selection, false, buildSelectionGhostRoutes(error.snapshot.sourceModules, error.snapshot.sourceConnections ?? error.snapshot.connections, error.snapshot.connections, error.transformPoint))
+  const show = (offset: number) => preview.show([], [], { moduleIds: [], wires }, false,
+    buildSelectionGhostRoutes(components, wires, wires, point => ({ ...point, x: point.x + offset })))
   try {
-    show(errorAt('BB.contact:terminal:A:63'))
-    const ghosts: Mesh[] = []
-    preview.root.traverse(object => { if (object instanceof Mesh && object.name === 'wire-duplicate-preview') ghosts.push(object) })
+    show(62 * .13)
+    const ghosts = ghostMeshes(preview.root)
     assert.equal(ghosts.length, 2)
     assert.ok(Math.abs(sourceOf(ghosts[0]).x - 4.03) < 1e-7)
-    assert.equal(preview.root.getObjectByName('committed-wires')!.children.length, 0, 'source wires are context only and must not appear as original-position ghosts')
-    let oldGeometryDisposals = 0, latestGeometryDisposals = 0, materialDisposals = 0
-    ghosts[0].geometry.addEventListener('dispose', () => oldGeometryDisposals++)
-    ;(ghosts[0].material as MeshStandardMaterial).addEventListener('dispose', () => materialDisposals++)
-    show(errorAt('BB.contact:terminal:A:62'))
-    assert.ok(ghosts[0].parent); assert.equal(oldGeometryDisposals, 1)
-    ghosts[0].geometry.addEventListener('dispose', () => latestGeometryDisposals++)
+    assert.equal(preview.root.getObjectByName('committed-wires')!.children.length, 0)
+    let oldGeometries = 0, geometries = 0, materials = 0
+    ghosts[0].geometry.addEventListener('dispose', () => oldGeometries++)
+    ;(ghosts[0].material as MeshStandardMaterial).addEventListener('dispose', () => materials++)
+    show(61 * .13)
+    assert.equal(oldGeometries, 1)
+    assert.ok(ghosts[0].parent)
+    ghosts[0].geometry.addEventListener('dispose', () => geometries++)
     preview.clear(); preview.clear()
-    assert.equal(latestGeometryDisposals, 1); assert.equal(materialDisposals, 1)
-    assert.equal(JSON.stringify(current), before)
+    assert.equal(geometries, 1)
+    assert.equal(materials, 1)
   } finally { preview.dispose() }
 })

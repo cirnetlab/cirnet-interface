@@ -1,31 +1,87 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import * as document from '../../src/domain/document/editorDocument'
-import * as commands from '../../src/domain/document/graphCommands'
+import { createPinia } from 'pinia'
+import { dispatch, loadSfc } from '../helpers/vueSfc'
+import { flushProjectView, mountProjectView } from '../application/nativeRecoveryFixtures'
+import { mockBrowserFetch, nativeTarget } from '../application/nativeProjectFixtures'
+import type { NativeSchematic } from '../../src/components/workbench/execution/nativeDesign'
 
-test('framework-free commands operate on the caller graph with atomic history and stable identities',()=>{
-  const state=document.createEditorDocumentState();document.createDraft(state,'caller-owned','Circuit');state.past=[]
-  const first=commands.placeModule(state,'DIGITAL_SWITCH',{x:0,y:0,z:0}),second=commands.placeModule(state,'LED',{x:2,y:0,z:0})
-  commands.connectPorts(state,first+'.OUT',second+'.IN')
-  const before=document.snapshotDocument(state),revision=state.documentRevision
-  assert.equal(document.currentGraph(state),state.drafts[0]!.graph)
-  commands.moveModule(state,first,{x:1,y:0,z:0});assert.equal(state.documentRevision,revision+1)
-  document.undoDocument(state);assert.equal(document.snapshotDocument(state),before)
-  document.redoDocument(state);assert.equal(document.currentGraph(state)!.modules[0]!.id,first)
-  const unchanged=document.snapshotDocument(state),history=state.past.length
-  assert.throws(()=>commands.connectPorts(state,first+'.OUT',first+'.OUT'))
-  assert.equal(document.snapshotDocument(state),unchanged);assert.equal(state.past.length,history)
-})
-
-test('pure serialization retains opaque metadata and memory while explicit restore reconciles save markers',()=>{
-  const state=document.createEditorDocumentState()
-  document.importGraph(state,'imported',{schema_version:'1.0',circuit_id:'embedded',modules:[{id:'M',type:'MEMORY',properties:{memory:{version:'1.0',word_bits:8,depth:2,data:[1,255]}}}],connections:[],metadata:{name:'Imported',extension:{values:['x',3]}}})
-  assert.equal(document.isDocumentDirty(state),false)
-  const graph=document.currentGraph(state)!
-  commands.setMemoryImage(state,'M',{version:'1.0',word_bits:8,depth:2,data:[2,254]})
-  assert.equal(document.isDocumentDirty(state),true);document.undoDocument(state)
-  assert.equal(document.isDocumentDirty(state),false)
-  const exported=JSON.parse(document.exportGraph(state))
-  assert.deepEqual(exported,graph);assert.equal(exported.circuit_id,'embedded')
-  assert.ok(state.past.length+state.future.length<=50)
+test('native graphical edit history submits exact bytes against the current committed revision', async context => {
+  Object.defineProperties(globalThis, {
+    Document: { configurable: true, value: class Document {} },
+    ShadowRoot: { configurable: true, value: class ShadowRoot {} },
+  })
+  context.after(() => {
+    Reflect.deleteProperty(globalThis, 'Document')
+    Reflect.deleteProperty(globalThis, 'ShadowRoot')
+  })
+  const identity = { library: 'parts', component: 'logic', revision: 'r1', variant: 'base' }
+  const before: NativeSchematic = {
+    kind: 'schematic', sheets: [{ id: 'main', name: 'Main' }],
+    symbols: [{ ...identity, instance: 'U', placement: 'unit', reference: 'U1', sheet: 'main', position: ['3', '4'] }],
+    points: [{ id: 'P', sheet: 'main', position: ['3', '4'] }, { id: 'Q', sheet: 'main', position: ['8', '4'] }],
+    wires: [{ id: 'W', sheet: 'main', start: 'P', end: 'Q', bends: [] }],
+    memory_slots: [{ instance: 'M', slot: 'program', editable: true, bytes: [2, 254] }],
+  }
+  const after = structuredClone(before)
+  after.symbols[0].position = after.points[0].position = ['1003', '4']
+  const bytes = (design: NativeSchematic) => JSON.stringify({ design, extensions: { values: ['x', 3] } })
+  let design = before, step = 0, rejectNext = false
+  const basis = () => ({ manifest_revision: (step + 1).toString().repeat(64),
+    document_revision: (step + 5).toString().repeat(64),
+    resource_revisions: { schematic: (step + 5).toString().repeat(64), parts: 'a'.repeat(64) } })
+  const project = () => ({ project_id: 'native', name: 'Native', manifest_revision: basis().manifest_revision,
+    documents: [{ id: 'schematic', kind: 'schematic', title: 'Schematic', links: [] }] })
+  const document = () => ({ ...basis(), design, contents: bytes(design) })
+  const writes: string[] = []
+  mockBrowserFetch(context, async (_url, options) => {
+    const request = JSON.parse(String(options?.body))
+    if (request.action === 'open') return Response.json(project())
+    if (request.action === 'read') return Response.json(document())
+    if (request.action === 'edit_design') {
+      assert.deepEqual(request, { action: 'edit_design', id: 'schematic', basis: basis(),
+        edit: { kind: 'move_symbol', instance: 'U', placement: 'unit', delta_nm: [1000, 0] } })
+      if (rejectNext) return Response.json({ code: 'CONFLICT', message: 'Stale revision.' }, { status: 409 })
+      writes.push(request.action); design = after; step++
+      return Response.json({ project: project(), document: document() })
+    }
+    if (request.action === 'save') {
+      const target = design === before ? after : before
+      assert.deepEqual(request, { action: 'save', id: 'schematic', ...basis(), contents: bytes(target) })
+      writes.push(request.action); design = target; step++
+      return Response.json(project())
+    }
+    assert.fail('Unexpected native helper operation ' + request.action)
+  })
+  const view = mountProjectView(await loadSfc('components/workbench/execution/NativeProjectPanel.vue'),
+    createPinia(), { locked: false })
+  const click = async (label: string) => {
+    dispatch(view.button(label)!, 'onClick')
+    await flushProjectView()
+  }
+  const contents = () => Reflect.get(view.all().find(node => node.tag === 'textarea' && node.props.rows === '7')!, 'value')
+  try {
+    view.input(view.find('input', 'type', 'password'), nativeTarget.token)
+    await click('Open native project')
+    dispatch(view.find('select', 'aria-label', 'Native document'), 'onChange', 'schematic')
+    await flushProjectView()
+    dispatch(view.find('button', 'aria-label', 'U1 (unit)'), 'onClick')
+    await flushProjectView()
+    assert.equal(contents(), bytes(before))
+    rejectNext = true
+    await click('Move right')
+    assert.equal(contents(), bytes(before))
+    assert.equal(view.button('Undo native edit')?.props.disabled, true)
+    rejectNext = false
+    await click('Move right')
+    assert.equal(contents(), bytes(after))
+    assert.equal(view.button('Undo native edit')?.props.disabled, false)
+    await click('Undo native edit')
+    assert.equal(contents(), bytes(before))
+    assert.equal(view.button('Undo native edit')?.props.disabled, true)
+    await click('Redo native edit')
+    assert.equal(contents(), bytes(after))
+    assert.equal(view.button('Redo native edit')?.props.disabled, true)
+    assert.deepEqual(writes, ['edit_design', 'save', 'save'])
+  } finally { view.app.unmount() }
 })

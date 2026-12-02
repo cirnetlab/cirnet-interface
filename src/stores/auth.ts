@@ -5,12 +5,14 @@ import type { ApiOperations } from '@cirnet/contracts/operations'
 import { authApi } from '../services/api/auth'
 import { errorMessage } from '../services/api/client'
 import { parseLab } from '../contracts/validation'
+import { transferNativeGuestDrafts } from '../services/recovery/nativeDrafts'
 
 const requests=new StoreScopeMap<AbortController>(),administration=new StoreScopeMap<AbortController>()
 const bootstraps=new StoreScopeMap<Promise<boolean>>()
+const localGuestClaims = new StoreScopeMap<{ source: string; recipient: string; csrf: string }>()
 function cancel(map:WeakMap<object,AbortController>,owner:object) {map.get(owner)?.abort();map.delete(owner)}
 export const useAuthStore=defineStore('auth',{
-  state:()=>({session:null as SessionView|null,ready:false,loading:false,pending:false,error:null as string|null,connectionEpoch:0,users:[] as UserView[],usersLoading:false}),
+  state:()=>({session:null as SessionView|null,ready:false,loading:false,pending:false,error:null as string|null,connectionEpoch:0,nativeDraftTransferRevision:0,users:[] as UserView[],usersLoading:false}),
   getters:{csrfToken:state=>state.session?.csrf_token??null,principal:state=>state.session?.principal??null,
     authenticated:state=>state.session?.authenticated??false,canAdmin:state=>state.session?.authenticated===true&&state.session.principal?.role==='ADMIN'},
   actions:{
@@ -60,15 +62,35 @@ export const useAuthStore=defineStore('auth',{
     },
     async login(username:string,password:string):Promise<boolean> {
       if(!this.session&&!await this.bootstrap()) return false
-      return this.changeSession(signal=>authApi.login({username,password},signal))
+      const previous = this.principal
+      const accepted = await this.changeSession(signal=>authApi.login({username,password},signal))
+      if (accepted && previous?.kind === 'GUEST' && this.principal?.kind === 'USER' && this.session?.claim_available) {
+        localGuestClaims.set(this, { source: previous.principal_id, recipient: this.principal.principal_id, csrf: this.session.csrf_token })
+      }
+      return accepted
     },
     async logout():Promise<boolean> {
       if(!this.session&&!await this.bootstrap()) return false
+      localGuestClaims.delete(this)
       return this.changeSession(signal=>authApi.logout(signal))
     },
     async claimGuest(confirm:boolean):Promise<boolean> {
       if(confirm!==true||!this.authenticated||!this.session?.claim_available) {this.error='Confirm transfer of this guest session before continuing.';return false}
-      return this.changeSession(signal=>authApi.claimGuest(signal))
+      const local = localGuestClaims.get(this)
+      const authorized = local?.recipient === this.principal?.principal_id && local?.csrf === this.session.csrf_token ? local : undefined
+      const accepted = await this.changeSession(signal=>authApi.claimGuest(signal))
+      if (!accepted || !authorized || this.principal?.principal_id !== authorized.recipient || this.session?.claim_available) return accepted
+      localGuestClaims.delete(this)
+      try {
+        const result = await transferNativeGuestDrafts(authorized.source, authorized.recipient)
+        if (this.principal?.principal_id === authorized.recipient) {
+          this.nativeDraftTransferRevision++
+          if (result.conflicts) this.error = 'Conflicting local drafts were preserved under their original owners.'
+        }
+      } catch {
+        if (this.principal?.principal_id === authorized.recipient) this.error = 'The guest project was transferred. Local recovery drafts could not be moved and were preserved.'
+      }
+      return accepted
     },
     async requestUsers(call:(signal:AbortSignal)=>Promise<UserView[]>,replace:boolean):Promise<boolean> {
       if(!this.canAdmin) {this.error='Administrator access is required.';return false}
@@ -98,6 +120,7 @@ export const useAuthStore=defineStore('auth',{
     },
     invalidate(message='Your session has ended. Sign in to continue.') {
       cancel(requests,this);cancel(administration,this);bootstraps.delete(this)
+      localGuestClaims.delete(this)
       this.session=null;this.ready=false;this.loading=false;this.pending=false;this.users=[];this.usersLoading=false;this.error=message;this.connectionEpoch++
     },
   },

@@ -25,7 +25,7 @@ export async function loadSfc(path: string, plugins: Plugin[] = []): Promise<Com
 export interface HostNode { tag: string; text: string; props: Record<string, unknown>; children: HostNode[]; parent: HostNode | null }
 // Minimal DOM boundary for pre-existing disabled v-model directives. App events
 // are still invoked from the compiled component's production event props.
-const node = (tag: string, text = ''): HostNode => ({ tag, text, props: {}, children: [], parent: null, tagName: tag.toUpperCase(), options: [], addEventListener() {}, removeEventListener() {} } as HostNode)
+const node = (tag: string, text = ''): HostNode => ({ tag, text, props: {}, children: [], parent: null, tagName: tag.toUpperCase(), options: [], addEventListener() {}, removeEventListener() {}, focus() {}, select() {} } as HostNode)
 export function mountSfc(component: Component, pinia: Pinia, props: Record<string, unknown> | null = null, configureElement?: (node: HostNode) => void) {
   const renderer = createRenderer<HostNode, HostNode>({
     createElement: (tag) => { const element = node(tag); configureElement?.(element); return element }, createText: (text) => node('#text', text), createComment: (text) => node('#comment', text),

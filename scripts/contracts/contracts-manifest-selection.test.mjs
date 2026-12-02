@@ -5,7 +5,7 @@ import {copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, writeFile
 import {dirname,resolve} from 'node:path'
 import {test} from 'node:test'
 import {fileURLToPath} from 'node:url'
-import {checkedManifestFile} from './contracts-artifacts.mjs'
+import {archiveEntry, cachedSelection, checkedManifestFile} from './contracts-artifacts.mjs'
 
 const product = resolve(fileURLToPath(new URL('../..', import.meta.url)))
 const allocator = await import('../utilities/artifact-paths.mjs')
@@ -57,23 +57,18 @@ test('manifest selection verifies SDK and resource entries even with valid cache
   for (const path of ['scripts/bootstrap-contracts.mjs', 'scripts/contracts/contracts-artifacts.mjs', 'scripts/utilities/environment.mjs']) {
     mkdirSync(dirname(resolve(fixture, path)), {recursive: true}); copyFileSync(resolve(product, path), resolve(fixture, path))
   }
-  const canonical = resolve(product, 'node_modules/@cirnet/artifact-paths/cirnet_artifact_paths/artifact-paths.mjs')
-  const nodeBytes = readFileSync(canonical)
+  const dev = cachedSelection().dev_npm
+  const nodeBytes = archiveEntry(readFileSync(dev.path), 'package/cirnet_artifact_paths/artifact-paths.mjs')
   const hash = bytes => createHash('sha256').update(bytes).digest('hex')
 
-  const archive = (name, metadata, includeAllocator = false) => {
+  const archive = (name, metadata) => {
     const staging = resolve(fixture, name, 'package')
     mkdirSync(staging, {recursive: true})
     writeFileSync(resolve(staging, 'package.json'), JSON.stringify(metadata))
-    if (includeAllocator) {
-      mkdirSync(resolve(staging, 'cirnet_artifact_paths'))
-      writeFileSync(resolve(staging, 'cirnet_artifact_paths/artifact-paths.mjs'), nodeBytes)
-    }
-    const path = resolve(fixture, `${name}.tgz`)
+    const path = resolve(fixture, name + '.tgz')
     execFileSync('tar', ['-czf', path, '-C', resolve(fixture, name), 'package'], {windowsHide: true})
     return {path, sha256: hash(readFileSync(path))}
   }
-  const dev = archive('dev', {name: '@cirnet/artifact-paths', version: '0.3.0-dev.1'}, true)
   const sdk = archive('sdk', {name: '@cirnet/contracts', version: '0.3.0-dev.1'})
   const resourceName = 'cirnet-contracts-native-0.3.0-dev.1'
   const crateRoot = resolve(fixture,'resources',resourceName)

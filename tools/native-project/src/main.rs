@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 mod assembly;
+mod capacitor;
 mod design;
 
 use axum::{
@@ -108,6 +109,19 @@ enum Request {
         schematic: String,
         basis: EditBasis,
         placement: assembly::Placement,
+    },
+    ReplaceCapacitor {
+        id: String,
+        schematic: String,
+        basis: EditBasis,
+        instance: Id,
+        revision: Id,
+        mount: Option<assembly::Placement>,
+    },
+    RestoreDesign {
+        id: String,
+        basis: EditBasis,
+        contents: BTreeMap<String, String>,
     },
     Project {
         schematic: String,
@@ -458,9 +472,7 @@ fn save_document(
             let snapshots = session
                 .read_set_with_buffer_limit(&ids, PROJECT_BYTES as u64)
                 .map_err(validation)?;
-            let mut changes = ChangeSet::new(basis.manifest_revision().clone());
-            let mut next = session.manifest().clone();
-            let mut replacements = Vec::new();
+            let mut replacements = BTreeMap::new();
             for assembly in assemblies {
                 let snapshot = snapshots
                     .document(&assembly.id)
@@ -493,39 +505,12 @@ fn save_document(
                     let bytes = document
                         .encode(assembly, extensions, session.limits())
                         .map_err(validation)?;
-                    replacements.push((&assembly.id, bytes));
+                    replacements.insert(assembly.id.clone(), bytes);
                 }
             }
             if !replacements.is_empty() {
-                replacements.push((&id, bytes));
-                for (id, bytes) in replacements {
-                    let document = next
-                        .documents
-                        .iter_mut()
-                        .find(|entry| &entry.id == id)
-                        .ok_or_else(|| validation("Document unavailable."))?;
-                    // The Format batch publishes its manifest after staging distinct immutable files.
-                    let suffix = document
-                        .path
-                        .extension()
-                        .ok_or_else(|| validation("Document path has no extension."))?;
-                    let mut nonce = [0; 16];
-                    rand::thread_rng().fill_bytes(&mut nonce);
-                    let nonce: String = nonce.iter().map(|byte| format!("{byte:02x}")).collect();
-                    document.path = ProjectPath::new(format!("revision-{nonce}.{suffix}"))
-                        .map_err(validation)?;
-                    changes.write(ResourceWrite::new(
-                        id,
-                        document.path.clone(),
-                        WriteMode::Replace,
-                        Cursor::new(bytes),
-                    ));
-                }
-                changes.set_manifest(next);
-                session
-                    .apply_changes(changes, basis, codecs)
-                    .map_err(validation)?;
-                return Ok(());
+                replacements.insert(id, bytes);
+                return write_design_batch(session, basis, codecs, replacements);
             }
         }
     }
@@ -542,17 +527,64 @@ fn save_document(
     Ok(())
 }
 
+fn write_design_batch(
+    session: &mut ProjectSession,
+    basis: &ReadContext,
+    codecs: &CodecRegistry,
+    replacements: BTreeMap<String, Vec<u8>>,
+) -> Result<(), Failure> {
+    let mut changes = ChangeSet::new(basis.manifest_revision().clone());
+    let mut next = session.manifest().clone();
+    for (id, bytes) in replacements {
+        let document = next
+            .documents
+            .iter_mut()
+            .find(|entry| entry.id == id)
+            .ok_or_else(|| validation("Document unavailable."))?;
+        // Publish the manifest only after staging all immutable resource bytes.
+        let suffix = document
+            .path
+            .extension()
+            .ok_or_else(|| validation("Document path has no extension."))?;
+        let mut nonce = [0; 16];
+        rand::thread_rng().fill_bytes(&mut nonce);
+        let nonce: String = nonce.iter().map(|byte| format!("{byte:02x}")).collect();
+        document.path =
+            ProjectPath::new(format!("revision-{nonce}.{suffix}")).map_err(validation)?;
+        changes.write(ResourceWrite::new(
+            &id,
+            document.path.clone(),
+            WriteMode::Replace,
+            Cursor::new(bytes),
+        ));
+    }
+    changes.set_manifest(next);
+    session
+        .apply_changes(changes, basis, codecs)
+        .map_err(validation)?;
+    Ok(())
+}
+
 fn project_snapshot(
     context: &ProjectionContext<'_>,
     schematic: &str,
     assembly: Option<&str>,
     replacement: Option<(&str, &[u8], &Digest)>,
 ) -> Result<ProjectedGraph, Failure> {
+    project_with_overrides(context, schematic, assembly, replacement.as_slice())
+}
+
+fn project_with_overrides(
+    context: &ProjectionContext<'_>,
+    schematic: &str,
+    assembly: Option<&str>,
+    replacements: &[(&str, &[u8], &Digest)],
+) -> Result<ProjectedGraph, Failure> {
     let resources = context
         .resource_revisions()
         .map(|(id, revision)| {
-            if let Some((selected, data, digest)) = replacement
-                && id == selected
+            if let Some((_, data, digest)) =
+                replacements.iter().find(|(selected, _, _)| id == *selected)
             {
                 ProjectionResource {
                     id,
@@ -580,6 +612,214 @@ fn project_snapshot(
         limits: context.limits(),
     })
     .map_err(validation)
+}
+
+fn design_resource(
+    session: &ProjectSession,
+    basis: &ReadContext,
+    id: &str,
+) -> Result<
+    (
+        EngineeringDocument,
+        cirnet_project_manager::format::Extensions,
+        Digest,
+    ),
+    Failure,
+> {
+    let entry = session
+        .manifest()
+        .documents
+        .iter()
+        .find(|entry| entry.id == id)
+        .ok_or_else(|| validation("Native design resource unavailable."))?;
+    let snapshot = session.read_document(id).map_err(validation)?;
+    if basis.resource_revision(id) != Some(&snapshot.revision) {
+        return Err(outdated());
+    }
+    let (document, extensions) =
+        EngineeringDocument::decode(entry, &snapshot.bytes, session.limits())
+            .map_err(validation)?;
+    Ok((document, extensions, snapshot.revision))
+}
+
+fn encode_design(
+    session: &ProjectSession,
+    id: &str,
+    document: EngineeringDocument,
+    extensions: cirnet_project_manager::format::Extensions,
+) -> Result<Vec<u8>, Failure> {
+    let entry = session
+        .manifest()
+        .documents
+        .iter()
+        .find(|entry| entry.id == id)
+        .ok_or_else(|| validation("Native design resource unavailable."))?;
+    document
+        .encode(entry, extensions, session.limits())
+        .map_err(validation)
+}
+
+fn replace_capacitor(
+    session: &ProjectSession,
+    basis: &ReadContext,
+    assembly_id: &str,
+    schematic_id: &str,
+    instance: &Id,
+    revision: &Id,
+    candidate: Option<assembly::Placement>,
+) -> Result<BTreeMap<String, Vec<u8>>, Failure> {
+    let (catalog, _, catalog_digest) = design_resource(session, basis, capacitor::LIBRARY)?;
+    let EngineeringDocument::AuthoredLibrary(catalog) = catalog else {
+        return Err(validation(
+            "Replacement requires the linked standard library 1.1.",
+        ));
+    };
+    let (mut drawing, extensions, old_drawing) = design_resource(session, basis, schematic_id)?;
+    let replacement =
+        capacitor::replace_schematic(&mut drawing, instance, revision, &catalog, &catalog_digest)
+            .map_err(validation)?;
+    let entry = session
+        .manifest()
+        .documents
+        .iter()
+        .find(|entry| entry.id == schematic_id)
+        .ok_or_else(|| validation("Native schematic unavailable."))?;
+    let drawing_bytes = drawing
+        .encode(entry, extensions, session.limits())
+        .map_err(validation)?;
+    let pin = PinnedResource {
+        resource: Id::new(schematic_id).map_err(validation)?,
+        sha256: Digest::of(&drawing_bytes),
+    };
+    let mut candidate = candidate;
+    let mut changed = BTreeMap::from([(schematic_id.to_owned(), drawing_bytes)]);
+    for entry in session.manifest().documents.iter().filter(|entry| {
+        entry.kind == "assembly"
+            && entry.links.iter().any(|link| {
+                link.relationship == Relationship::Reference && link.target == schematic_id
+            })
+    }) {
+        let id = entry.id.as_str();
+        let (mut layout, extensions, _) = design_resource(session, basis, id)?;
+        let mount = (id == assembly_id).then(|| candidate.take()).flatten();
+        let board = mount
+            .as_ref()
+            .map(|mount| assembly::mounting_board(mount, &layout))
+            .transpose()
+            .map_err(validation)?
+            .flatten()
+            .map(|board| {
+                let (catalog, _, digest) =
+                    design_resource(session, basis, board.library.library.resource.as_str())?;
+                let EngineeringDocument::AuthoredLibrary(catalog) = catalog else {
+                    return Err(validation("Mounting requires the exact board library 1.1."));
+                };
+                if digest != board.library.library.sha256
+                    || catalog.library.version != board.library.version
+                {
+                    return Err(outdated());
+                }
+                catalog
+                    .boards
+                    .into_iter()
+                    .flatten()
+                    .find(|definition| {
+                        definition.id == board.board && definition.revision == board.revision
+                    })
+                    .ok_or_else(|| validation("Mounting board revision unavailable."))
+            })
+            .transpose()?;
+        if capacitor::replace_assembly(
+            &mut layout,
+            &drawing,
+            pin.clone(),
+            &old_drawing,
+            instance,
+            &replacement,
+            &catalog,
+            board.as_ref(),
+            mount,
+        )
+        .map_err(validation)?
+        {
+            changed.insert(
+                id.to_owned(),
+                encode_design(session, id, layout, extensions)?,
+            );
+        }
+    }
+    if !changed.contains_key(assembly_id) || candidate.is_some() {
+        return Err(validation(
+            "Select an assembly linked to the capacitor schematic.",
+        ));
+    }
+    let digests: BTreeMap<_, _> = changed
+        .iter()
+        .map(|(id, bytes)| (id, Digest::of(bytes)))
+        .collect();
+    let overrides = changed
+        .iter()
+        .map(|(id, bytes)| (id.as_str(), bytes.as_slice(), &digests[id]))
+        .collect::<Vec<_>>();
+    for id in changed.keys().filter(|id| *id != schematic_id) {
+        let context = session
+            .read_projection_context(&[schematic_id, id], PROJECT_BYTES as u64)
+            .map_err(validation)?;
+        project_with_overrides(&context, schematic_id, Some(id), &overrides)?;
+    }
+    Ok(changed)
+}
+
+fn write_history_batch(
+    session: &mut ProjectSession,
+    basis: &ReadContext,
+    codecs: &CodecRegistry,
+    id: &str,
+    changes: BTreeMap<String, Vec<u8>>,
+) -> Outcome {
+    if changes.len() < 2
+        || !changes.contains_key(id)
+        || changes.values().map(Vec::len).sum::<usize>() > PROJECT_BYTES
+    {
+        return Err(validation(
+            "A native design transaction requires its selected resource and bounded dependency contents.",
+        ));
+    }
+    for resource in changes.keys() {
+        if !session
+            .manifest()
+            .documents
+            .iter()
+            .any(|entry| entry.id == *resource && design::supports(entry))
+        {
+            return Err(validation(
+                "Only native schematic and assembly documents can be restored in a graphical transaction.",
+            ));
+        }
+    }
+    let ids: Vec<_> = changes.keys().map(String::as_str).collect();
+    let snapshot = session
+        .read_set_with_buffer_limit(&ids, PROJECT_BYTES as u64)
+        .map_err(validation)?;
+    let history = ids
+        .into_iter()
+        .map(|resource| {
+            let source = snapshot
+                .document(resource)
+                .ok_or_else(|| validation("A graphical resource became unavailable."))?;
+            if basis.resource_revision(resource) != Some(&source.revision) {
+                return Err(outdated());
+            }
+            Ok((
+                resource.to_owned(),
+                std::str::from_utf8(&source.bytes)
+                    .map_err(validation)?
+                    .to_owned(),
+            ))
+        })
+        .collect::<Result<BTreeMap<_, _>, Failure>>()?;
+    write_design_batch(session, basis, codecs, changes)?;
+    Ok(json!({"project":summary(session),"document":read_document(session, id)?,"history":history}))
 }
 
 fn native_command(bridge: &Bridge, request: Request) -> Outcome {
@@ -750,6 +990,21 @@ fn native_command(bridge: &Bridge, request: Request) -> Outcome {
                 .ok_or_else(|| validation("Document unavailable."))?;
             let (mut design, extensions) =
                 EngineeringDocument::decode(entry, &document.bytes, &limits).map_err(validation)?;
+            let projection = match &edit {
+                DesignEdit::CopyAssemblySelection {
+                    links, schematic, ..
+                } if !links.is_empty() => Some(
+                    schematic
+                        .as_ref()
+                        .ok_or_else(|| {
+                            validation(
+                                "A linked schematic is required to copy physical connections.",
+                            )
+                        })?
+                        .clone(),
+                ),
+                _ => None,
+            };
             match edit {
                 DesignEdit::PlaceComponent { placement } => {
                     let library = placement.library.as_str();
@@ -783,6 +1038,17 @@ fn native_command(bridge: &Bridge, request: Request) -> Outcome {
             let bytes = design
                 .encode(entry, extensions, &limits)
                 .map_err(validation)?;
+            if let Some(schematic) = projection {
+                let context = session
+                    .read_projection_context(&[schematic.as_str(), &id], PROJECT_BYTES as u64)
+                    .map_err(validation)?;
+                project_snapshot(
+                    &context,
+                    schematic.as_str(),
+                    Some(&id),
+                    Some((&id, &bytes, &Digest::of(&bytes))),
+                )?;
+            }
             save_document(&mut session, id.clone(), bytes, &basis, &codecs)?;
             Ok(json!({"project": summary(&session), "document": read_document(&session, &id)?}))
         }
@@ -825,6 +1091,39 @@ fn native_command(bridge: &Bridge, request: Request) -> Outcome {
             };
             save_document(&mut session, id.clone(), bytes, &basis, &codecs)?;
             Ok(json!({"project": summary(&session), "document": read_document(&session, &id)?}))
+        }
+        Request::ReplaceCapacitor {
+            id,
+            schematic,
+            basis: expected,
+            instance,
+            revision,
+            mount,
+        } => {
+            let basis = current_resources(&session).map_err(validation)?;
+            expected.check(&id, &basis)?;
+            let candidate = replace_capacitor(
+                &session, &basis, &id, &schematic, &instance, &revision, mount,
+            )?;
+            write_history_batch(&mut session, &basis, &codecs, &id, candidate)
+        }
+        Request::RestoreDesign {
+            id,
+            basis: expected,
+            contents,
+        } => {
+            let basis = current_resources(&session).map_err(validation)?;
+            expected.check(&id, &basis)?;
+            write_history_batch(
+                &mut session,
+                &basis,
+                &codecs,
+                &id,
+                contents
+                    .into_iter()
+                    .map(|(id, contents)| (id, contents.into_bytes()))
+                    .collect(),
+            )
         }
         Request::PlaceAssembly {
             id,

@@ -4,7 +4,7 @@ import {createPinia,setActivePinia} from 'pinia'
 import {nextTick} from 'vue'
 import {useInstrumentStore} from '../../src/stores/lab/instrument'
 import {useProjectStore} from '../../src/stores/documents/projects'
-import {useCircuitStore} from '../../src/stores/documents/circuit'
+import { remoteProject } from '../application/nativeProjectFixtures'
 import {loadSfc,mountSfc,dispatch,type HostNode} from '../helpers/vueSfc'
 
 // A real input's DOM value changes before its change/blur handler commits.
@@ -63,27 +63,25 @@ test('uncommitted instrument text is cleared when the principal changes',async()
  }finally{view.app.unmount()}
 })
 
-test('circuit rename text survives a status update and commits once to authored history on change',async()=>{
- const pinia=createPinia();setActivePinia(pinia);const circuit=useCircuitStore(),projects=useProjectStore()
- circuit.createDraft('Original')
- projects.loadProjects=async()=>true;projects.refreshRecovery=async()=>undefined
+test('Remote project rename commits once and discards the old project draft on selection change',async()=>{
+ const pinia=createPinia();setActivePinia(pinia)
+ const projects=useProjectStore()
+ projects.loadProjects=async()=>true
+ projects.projects=[{...remoteProject('first'),name:'Original'},{...remoteProject('other'),name:'Other project'}]
+ projects.selectedProjectId='first'
+ const commits:string[]=[]
+ projects.renameProject=async name=>{commits.push(name);return true}
  const view=mountSfc(await loadSfc('components/lab/ProjectManagerWindow.vue'),pinia)
+ const button=()=>view.find('button','aria-label','Update project')
  try{
-  const input=view.find('input','aria-label','Current circuit name'),past=circuit.past.length
+  const input=view.find('input','aria-label','Project name')
   type(input,'Second');type(input,'Second local edit');projects.error='Unrelated background status';await nextTick()
   assert.equal(input.props.value,'Second local edit')
-  assert.equal(circuit.current?.name,'Original')
-  assert.equal(circuit.past.length,past)
-  dispatch(input,'onChange',input.props.value);await nextTick()
-  assert.equal(circuit.current?.name,'Second local edit')
-  assert.equal(circuit.past.length,past+1)
-  circuit.undo();await nextTick()
-  assert.equal(circuit.current?.name,'Original');assert.equal(input.props.value,'Original')
-  circuit.redo();await nextTick()
-  assert.equal(circuit.current?.name,'Second local edit');assert.equal(input.props.value,'Second local edit')
-  circuit.renameCurrent('External update');await nextTick()
-  assert.equal(input.props.value,'External update')
-  type(input,'Uncommitted old document');circuit.createDraft('Other document');await nextTick()
-  assert.equal(input.props.value,'Other document')
+  assert.equal(projects.selectedProject?.name,'Original')
+  assert.deepEqual(commits,[])
+  dispatch(button(),'onClick');await nextTick()
+  assert.deepEqual(commits,['Second local edit'])
+  type(input,'Uncommitted old project');projects.selectedProjectId='other';await nextTick()
+  assert.equal(view.find('input','aria-label','Project name').props.value,'Other project')
  }finally{view.app.unmount()}
 })
