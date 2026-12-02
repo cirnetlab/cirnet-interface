@@ -66,7 +66,7 @@ jobs:
         if: github.event_name == 'push'
         with:
           repository: cirnetlab/cirnet-remote
-          ref: 9727779e637a18f11d9b9af82f6ebb556724c529
+          ref: a532395c16905e9e4b4ccc5e13c6686eb30bc85a
           path: source/cirnet-remote
           token: ${{ secrets.CIRNET_DEPENDENCIES_READ_TOKEN || secrets.CIRNET_READ_TOKEN }}
           persist-credentials: false
