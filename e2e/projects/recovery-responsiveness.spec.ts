@@ -10,6 +10,7 @@ test('oversized native recovery preserves the recorded draft and leaves the view
   const project = page.getByRole('region', { name: 'Native project', exact: true })
   const documents = project.getByRole('combobox', { name: 'Native document', exact: true })
   const open = async () => {
+    await page.getByRole('button', { name: 'Native project', exact: true }).click()
     await project.getByLabel('Project helper token').fill(token!)
     const pending = page.waitForResponse(response => response.url().endsWith(':18173/project') &&
       response.request().method() === 'POST' && response.request().postDataJSON().action === 'open')

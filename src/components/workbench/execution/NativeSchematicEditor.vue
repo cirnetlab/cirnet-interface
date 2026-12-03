@@ -369,13 +369,30 @@ function dropComponent(event: DragEvent) {
 </template>
 
 <style scoped>
-.native-schematic { display: block; width: 100%; background: var(--wb-bg); touch-action: none; }
+.native-schematic {
+  display: block;
+  width: 100%;
+  block-size: max(12rem, calc(100cqb - 3rem));
+  background: var(--cedl-white);
+  touch-action: none;
+}
 .native-schematic circle { fill: currentColor; pointer-events: none; }
 .native-schematic.wiring circle { pointer-events: auto; cursor: crosshair; }
 .native-schematic circle[aria-pressed="true"] { stroke: currentColor; stroke-width: 4px; }
 .native-schematic circle[aria-disabled="true"] { pointer-events: none; }
 .native-annotation { fill: currentColor; font-size: 12px; cursor: pointer; }
-.symbol { display: flex; align-items: center; justify-content: center; width: 100%; height: 100%; overflow: hidden; }
+.symbol {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  color: var(--cedl-blue);
+  border-color: var(--cedl-line);
+  background: var(--cedl-panel);
+}
+.symbol:hover:not(:disabled) { background: var(--cedl-hover); }
 .symbol[aria-pressed="true"] { outline: 2px solid currentColor; outline-offset: -2px; }
 .symbol svg { width: 13px; flex: none; }
 </style>

@@ -239,8 +239,6 @@ function createBreadboard100Texture(type: string): CanvasTexture | null {
   if (!ctx) return null
 
   const [w, , d] = getBreadboardGeometrySpec(type)!.size
-  const pitch = 0.13
-  const spanX = 62 * pitch
 
   const toPx = (wx: number, wz: number): [number, number] => [
     ((wx + w / 2) / w) * width,

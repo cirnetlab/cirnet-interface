@@ -66,7 +66,21 @@ node scripts/test.mjs scripts/verification/test-runner.test.mjs
 
 `--all-script-tests` includes all recursively discovered `*.test.mjs` files. [Scripts](../../../scripts) separate build and packaging, Contracts bootstrap, verification, browser execution, benchmarks, asset export and utilities. The root launchers keep existing integration commands available. [Browser specs and harnesses](../../../e2e) group auth, projects, workbench, rendering and lab; Playwright discovers the nested specs from the same configuration.
 
-Set `CIRNET_E2E_BROWSER_CACHE` to an absolute external directory to select the pinned Chromium installation. The platform suite exercises the actual renderer, camera, depth and browser document ownership without a server account.
+Set `CIRNET_E2E_BROWSER_CACHE` to an absolute external directory to select the pinned Chromium installation. The platform suite exercises depth rendering and pending-observation storage. Verify project startup, New/Open, the 3D and schematic views, and tab switching with the separate native Workbench scenarios.
+
+Use the prepared Remote test API and its usual runner inputs. Start the native
+helper with the verified standard catalog and a fresh disposable project
+location. Supply `CIRNET_E2E_NATIVE_PROJECT_TOKEN` and
+`CIRNET_E2E_STANDARD_CATALOG=selected` to the browser runner.
+
+```powershell
+npm run test:e2e -- --forbid-only e2e/workbench/native-recovery.spec.ts
+```
+
+Use `e2e/rendering/graphics-recovery.spec.ts` for actual context loss and
+restoration and `e2e/workbench/light-theme.spec.ts` for responsive docks and
+Focus Mode. For the auth scenarios, also select the verified CircuitGraph 1.3
+fixture with `CIRNET_E2E_NATIVE_PROJECTION_FILE` and a Virtual Digital station.
 
 The component-palette benchmark verifies and loads the checked-in source fixtures named in its [baseline manifest](../../../tests/fixtures/historical/40a4cad80be76a5b08943fab51ee2218cb7d7012/manifest.json). The original Git revision identifies provenance.
 

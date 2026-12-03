@@ -30,8 +30,10 @@ export async function openAssemblyFixture(page: Page, payload: {
   instances: FixtureInstance[]; boards?: ReturnType<typeof nativeBoard>[]; jumpers?: object[]
 }) {
   const panel = page.getByRole('region', { name: 'Native project', exact: true })
-  const token = panel.getByLabel('Project helper token')
-  if (await token.isVisible()) {
+  await page.getByRole('button', { name: 'Native project', exact: true }).click()
+  const documents = panel.getByRole('combobox', { name: 'Native document', exact: true })
+  if (!await documents.isVisible()) {
+    const token = panel.getByLabel('Project helper token')
     await token.fill(process.env.CIRNET_E2E_NATIVE_PROJECT_TOKEN!)
     const opened = page.waitForResponse(response => response.url().endsWith(':18173/project') &&
       response.request().method() === 'POST' && response.request().postDataJSON().action === 'open')
@@ -42,7 +44,6 @@ export async function openAssemblyFixture(page: Page, payload: {
       await panel.getByRole('button', { name: 'Create native project' }).click()
     }
   }
-  const documents = panel.getByRole('combobox', { name: 'Native document', exact: true })
   await expect(documents).toBeVisible()
   if (await documents.locator('option[value="assembly"]').count() === 0) {
     await panel.getByRole('button', { name: 'Initialize standard workspace' }).click()

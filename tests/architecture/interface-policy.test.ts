@@ -22,6 +22,7 @@ const parts=(physical as Bag).parts as Bag[]
 const sha=(bytes:Uint8Array)=>createHash('sha256').update(bytes).digest('hex')
 
 test('complete workbench shell, window ownership and explicit transport boundaries survive extraction',()=>{
+  assert.deepEqual(json('integration/compatibility.json').graphs, ['1.3'])
   const required=['src/main.ts','src/App.vue','src/style.css','src/router/routes.ts','src/three/scene/SceneManager.ts',
     'src/services/recovery/nativeDrafts.ts',...['workbench/workspace','lab/station','lab/experiment','lab/instrument','workbench/ui'].map(name=>`src/stores/${name}.ts`),
     ...['SingleWorkspaceShell','chrome/AppTitleBar','palette/ComponentRibbon','chrome/ToolRail','execution/NativeProjectPanel','execution/NativeAssemblyEditor','execution/NativeSchematicEditor','execution/SimulationStatusBar'].map(name=>`src/components/workbench/${name}.vue`),

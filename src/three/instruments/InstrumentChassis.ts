@@ -20,10 +20,9 @@ export function mountInstrumentChassis(root: Group, chassis: Group, standMateria
   chassis.rotation.x = INSTRUMENT_CHASSIS_PITCH
   chassis.position.set(0, 0, 0)
   // Measure the detached assembly: caller position, yaw, scale and ancestors
-  // cannot affect grounding. Include decal-plane vertices as well as the shell.
+  // cannot affect grounding.
   chassis.updateMatrixWorld(true)
   const caseBounds = new Box3().setFromObject(enclosure, true)
-  const visualBounds = new Box3().setFromObject(chassis, true)
   // Rear of the pitched chassis enclosure rests directly on the workspace plane (Y=0).
   chassis.position.y = -caseBounds.min.y
   chassis.updateMatrixWorld(true)
@@ -63,7 +62,7 @@ export function mountInstrumentChassis(root: Group, chassis: Group, standMateria
       const tan = Math.tan(angle)
       for (let i = 0; i < pos.count; i++) {
         if (pos.getY(i) < bottomThreshold) {
-          pos.setY(i, pos.getZ(i) * Math.tan(angle) - center.y / Math.cos(angle))
+          pos.setY(i, pos.getZ(i) * tan - center.y / Math.cos(angle))
         }
       }
       geometry.computeVertexNormals()

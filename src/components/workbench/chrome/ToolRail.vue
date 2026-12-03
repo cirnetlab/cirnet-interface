@@ -2,10 +2,10 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { useDrawerMotion } from '../../../composables/workbench/useDrawerMotion'
 import { useUiStore } from '../../../stores/workbench/ui'
-import { focusWorkbenchEditor } from './workspaceCommands'
 import type { WindowKind } from '../../../types/windows'
 import WorkbenchIcon from './WorkbenchIcon.vue'
 const ui = useUiStore()
+const emit = defineEmits<{ edit: [] }>()
 const root = ref<HTMLElement>()
 const drawer = ref<HTMLElement>()
 const collapseToggle = ref<HTMLButtonElement>()
@@ -21,10 +21,6 @@ const launchers: { name: string; icon: string; window: WindowKind }[] = [
   { name: 'Scope', icon: 'scope', window: 'oscilloscope' },
   { name: 'Function Generator', icon: 'generator', window: 'generator' },
 ]
-function edit() {
-  ui.selectEditor('3d')
-  void nextTick(() => focusWorkbenchEditor('3d'))
-}
 </script>
 <template>
   <div ref="root" class="tools-panel" :class="{ 'is-collapsed': ui.toolsSidebarCollapsed, 'is-reduced-motion': motion.reducedMotion.value }" :data-drawer-occupied="motion.occupied.value" :style="{ width: expandedWidth + 'px', '--tools-offset': ui.toolsSidebarCollapsed ? '-' + expandedWidth + 'px' : '0px' }">
@@ -33,7 +29,7 @@ function edit() {
     <nav class="activity-destinations" aria-label="Workspace activity">
       <button type="button" aria-label="Projects and navigation" title="Project Explorer" data-dock-trigger="explorer"
         :aria-pressed="ui.explorerOpen" aria-controls="project-explorer" @click="ui.toggleExplorer()"><WorkbenchIcon name="explorer" /></button>
-      <button type="button" aria-label="Circuit editing" title="3D circuit editing" :aria-pressed="ui.activeEditor === '3d'" @click="edit"><WorkbenchIcon name="select" /></button>
+      <button type="button" aria-label="Circuit editing" title="3D circuit editing" :aria-pressed="ui.activeEditor === '3d'" @click="emit('edit')"><WorkbenchIcon name="select" /></button>
       <button type="button" aria-label="Component library" title="Component library"
         :aria-pressed="ui.activeRibbonTab === 'library' && !ui.componentToolbarCollapsed" @click="ui.selectRibbonTab('library')"><WorkbenchIcon name="library" /></button>
       <button type="button" aria-label="Lab results" title="Experiment history" @click="ui.openWindow('history')"><WorkbenchIcon name="history" /></button>

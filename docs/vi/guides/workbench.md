@@ -4,7 +4,8 @@
 
 ## Dự án, tài khoản và bài tập
 
-- Lệnh **New** và **Open Project** trong File mở công cụ Project Manager cục bộ. Mở dự án qua helper rồi chọn sơ đồ hoặc bản lắp ráp trong Project Explorer. **Save native document** lưu phần văn bản đã sửa theo revision đang mở. Thao tác đồ họa đã xác nhận cũng được ghi qua Project Manager. Dùng **Undo** hoặc **Redo** để hoàn tác hoặc làm lại thao tác native gần đây.
+- Lệnh **New** và **Open Project** trong File mở Local Project Manager bên dưới vùng thiết kế. Dự án có thiết kế sẽ mở editor tương ứng. Với dự án mới đã chọn danh mục chuẩn, dùng **Initialize standard workspace** để tạo sơ đồ và bản lắp ráp. Thu gọn trình quản lý để mở rộng vùng thiết kế.
+- **Save native document** lưu phần văn bản đã sửa theo revision đang mở. Lưu hoặc bỏ chỉnh sửa văn bản cục bộ trước khi đổi view. Tab phản ánh tài liệu đang hiển thị và các chỉnh sửa đồ họa đã xác nhận giữ nguyên thứ tự hoàn tác. Quay về tài liệu nơi thực hiện chỉnh sửa mới nhất để hoàn tác.
 - Xuất hoặc khôi phục gói **.cirpkg** để chuyển các tài nguyên native cùng nhau. **Generate CircuitGraph 1.3** tạo bản chiếu từ các revision native đã lưu để trao đổi. Dùng **Remote projects** để quản lý bản ghi trên máy chủ và **Virtual Digital** để chuẩn bị revision mạch đã lưu cho mô phỏng.
 - Điều khiển tài khoản mở phía trên bàn làm việc. Đăng nhập, đăng xuất và chuyển dữ liệu khách dùng phiên máy chủ. Bản nháp native trong IndexedDB được tách theo danh tính và dự án cục bộ. Mở đúng tài liệu native để khôi phục bản nháp theo revision đã lưu.
 - Thay đổi bài tập của giảng viên và quản trị viên được lưu vào bản nháp. Chọn Publish để sinh viên xem phiên bản đã công bố. Bản dành cho sinh viên ẩn chi tiết tham chiếu bị hạn chế. Chọn lịch sử thực thi để mở bằng chứng được cấp quyền, độc lập với điều khiển Run đang hoạt động.
@@ -45,7 +46,7 @@ Khi SDK đi kèm có profile Virtual Digital, mở **Simulate → Virtual Digita
 
 ### Chỉnh sửa dự án native
 
-Chạy `cirnet-native-project` đi kèm ứng viên hoặc build bằng `cargo build --locked --release --manifest-path tools/native-project/Cargo.toml`. Truyền đường dẫn tuyệt đối tới tệp `.cirproj` trong thư mục cục bộ đã có, cùng origin của workbench như `http://127.0.0.1:14173`. Giữ tiến trình chạy trong terminal và nhập token vào **Native project**. Tiến trình nghe tại `127.0.0.1:18173` và cấp quyền cho đúng dự án cùng origin đã chọn.
+Chạy thao tác `Author` của ứng viên Windows với đường dẫn tuyệt đối tới tệp `.cirproj` trong thư mục cục bộ đã có và cổng Workbench của ứng viên. Thao tác này chạy helper đã chọn với danh mục chuẩn đã xác minh. Giữ helper chạy và nhập token vào **Native project**. Helper nghe tại `127.0.0.1:18173` và cấp quyền cho đúng dự án cùng origin đã chọn.
 
 Tạo hoặc mở dự án, rồi đăng ký danh sách JSON gồm các cặp `entry` và `contents`. Entry là mô tả tài liệu của Format Core, gồm liên kết phụ thuộc. Contents là chuỗi JSON chứa nguyên văn tài liệu UTF-8. Trình chỉnh sửa thao tác trên dữ liệu gốc của `.cirlib`, `.cirsch` và `.cir3d`. Lệnh lưu kiểm tra revision của manifest và tài liệu đã đọc.
 

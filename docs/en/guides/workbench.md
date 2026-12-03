@@ -4,7 +4,8 @@
 
 ## Projects, accounts and assignments
 
-- The **New** and **Open Project** File commands open the local Project Manager controls. Open the project through its local helper, then select a schematic or assembly in Project Explorer. **Save native document** persists text edits against the selected revision. Confirmed graphical edits commit through the same Project Manager. Use **Undo** or **Redo** for recent native edits.
+- The **New** and **Open Project** File commands open the Local Project Manager beneath the design viewport. A project with an existing design opens the matching editor. For a new project with the standard catalog selected, choose **Initialize standard workspace** to create its schematic and assembly. Collapse the manager to make more room for the design.
+- **Save native document** persists text edits against the selected revision. Save or discard a local text edit before switching views. The editor tabs follow the displayed document, and confirmed graphical edits keep their undo order. Return to the document that initiated the latest edit to undo it.
 - Export or restore a **.cirpkg** to move the native resources together. **Generate CircuitGraph 1.3** projects the committed native revisions for exchange. Use **Remote projects** to manage server records and **Virtual Digital** to prepare a saved circuit revision for simulation.
 - Account controls open above the workspace. Sign-in, sign-out and explicit guest transfer use the server session. Native recovery drafts in IndexedDB are scoped to the principal and local project. Open the matching native document to restore a draft against its saved revision.
 - Instructor and administrator assignment edits save a draft. Use Publish to expose a revision to students. The student view omits restricted reference details. Selecting execution history opens authorized evidence independently of the live Run controls.
@@ -45,7 +46,7 @@ When the bundled SDK includes the Virtual Digital profile, open **Simulate → V
 
 ### Author a native project
 
-Run the candidate's `cirnet-native-project` or build it with `cargo build --locked --release --manifest-path tools/native-project/Cargo.toml`. Pass an absolute `.cirproj` path in an existing local directory and the workbench origin, such as `http://127.0.0.1:14173`. Keep the helper running in its terminal and enter the displayed token under **Native project**. The helper listens on `127.0.0.1:18173` and grants access to the selected project and exact origin.
+Start the Windows candidate's `Author` action with an absolute `.cirproj` path in an existing local directory and the candidate's workbench port. It runs the selected helper with the verified standard catalog. Keep it running and enter the displayed token under **Native project**. The helper listens on `127.0.0.1:18173` and grants access to the selected project and exact origin.
 
 Create or open the project and register a JSON list of document `entry` and `contents` pairs. An entry is the Format Core document descriptor, including its dependency links. Contents is a JSON string containing the exact UTF-8 engineering document. The native editor works with the original `.cirlib`, `.cirsch` and `.cir3d` document data. Save checks the manifest and document revisions read by the editor.
 

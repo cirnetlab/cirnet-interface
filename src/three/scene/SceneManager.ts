@@ -26,7 +26,7 @@ import { parseEndpoint } from '../../electrical/connectivity/endpoints'
 import { wireClearance, type SolvedWireRoute, type WireRouteContext } from '../../wires/routing/wireRouting'
 import { createSelectionOutline, updateSelectionOutline } from '../selection/SelectionOutline'
 import { createTechnicalGrid, updateTechnicalGrid } from './TechnicalGrid'
-import { Box3, Line3 } from 'three'
+import { Line3 } from 'three'
 import { createComponentTransformGizmo, type GizmoObstacle, type TransformHandle } from '../selection/ComponentTransformGizmo'
 import { applyPowerSupplyControls, supplyControlPatch, type SupplyControl } from '../instruments/PowerSupplyModel'
 import type { SceneComponent } from './SceneContent'
@@ -45,7 +45,17 @@ import { CAMERA_NEAR, CAMERA_FAR, navigationClearanceForDistance } from '../../c
 import { WORKBENCH_SCENE_BACKGROUND } from '../../config/workbenchViewport'
 
 export interface SceneRenderer { readonly isWebGLRenderer?: boolean; setSize(width: number, height: number, updateStyle?: boolean): void; render(scene: Scene, camera: PerspectiveCamera): void; dispose(): void }
-interface SceneOptions { renderer: SceneRenderer; canvas?: HTMLCanvasElement; onBeforeRender?: () => void; onRender?: () => void; onZoomChange?: (percent: number) => void; onNavigationChange?: (snapshot:NavigationSnapshot) => void; requestFrame?: (callback: FrameRequestCallback) => number; cancelFrame?: (id: number) => void }
+interface SceneOptions {
+  renderer: SceneRenderer
+  canvas?: HTMLCanvasElement
+  onBeforeRender?: () => void
+  onRender?: () => void
+  onRenderError?: (failure: unknown) => void
+  onZoomChange?: (percent: number) => void
+  onNavigationChange?: (snapshot: NavigationSnapshot) => void
+  requestFrame?: (callback: FrameRequestCallback) => number
+  cancelFrame?: (id: number) => void
+}
 export type PickResult = ({ kind: 'module'; id: string } | { kind: 'control'; id: string; control: SupplyControl } | { kind: 'port'; id: string; endpoint: string } | { kind: 'wire'; source: string; destination: string }) & { point: Vector3 }
 export interface EndpointPick { kind: 'port' | 'contact'; id: string; endpoint: string; point: Vector3; contactId?: string }
 export type WireEditPick = { kind: 'bend' | 'segment'; wire: WireIdentity; index: number; point: Vector3; basePoint?: Vector3 }
@@ -53,7 +63,7 @@ export interface OrientationAxis { label: 'X' | 'Y' | 'Z'; x: number; y: number;
 export type FlexibleHandle = {id:string;handle:'pin-0'|'pin-1';point:Vector3}
 
 // Geometry is a projection of graph IDs and named logical ports, never a source of nets.
-export function createSceneManager({ renderer, canvas, onBeforeRender, onRender, onZoomChange, onNavigationChange, requestFrame = requestAnimationFrame, cancelFrame = cancelAnimationFrame }: SceneOptions) {
+export function createSceneManager({ renderer, canvas, onBeforeRender, onRender, onRenderError, onZoomChange, onNavigationChange, requestFrame = requestAnimationFrame, cancelFrame = cancelAnimationFrame }: SceneOptions) {
   const scene = new Scene(); scene.background = new Color(WORKBENCH_SCENE_BACKGROUND)
   const studio = renderer.isWebGLRenderer ? createStudioEnvironment(renderer as WebGLRenderer) : null
   if (studio) { scene.environment = studio.texture; scene.environmentIntensity = .55 }
@@ -319,7 +329,13 @@ export function createSceneManager({ renderer, canvas, onBeforeRender, onRender,
         wireLayer.updateCamera(camera, height); wireLayer.flush(); scene.updateMatrixWorld(true)
         if (activeOutline) updateSelectionOutline(activeOutline.group, camera.position, width, height)
         for (const outline of multiOutlines.values()) updateSelectionOutline(outline, camera.position, width, height)
-        renderer.render(scene, camera); onRender?.()
+        try { renderer.render(scene, camera) }
+        catch (failure) {
+          if (!onRenderError) throw failure
+          onRenderError(failure)
+          return
+        }
+        onRender?.()
         // The browser can spend more time painting after WebGL submits the draw.
         drawTiming ??= setTimeout(() => {
           lastDrawDuration = performance.now() - drawStarted

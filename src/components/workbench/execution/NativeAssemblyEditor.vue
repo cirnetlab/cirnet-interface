@@ -69,6 +69,8 @@ const group = ref<string[]>([])
 const groupWires = ref<WireIdentity[]>([])
 const placement = computed(() => props.design.placements.find(item => item.id === selected.value))
 const graphicsError = ref('')
+const sceneUpdateError = ref('')
+const drawError = ref('')
 const orientation = ref<[number, number, number, number]>([0, 0, 0, 1])
 const dragging = ref(false)
 const schematic = ref('')
@@ -263,8 +265,20 @@ function restoreContext() {
   scene?.requestRender()
 }
 
+function graphicsDetail(message: string, failure: unknown) {
+  return failure instanceof Error && failure.message ? message + ' ' + failure.message : message
+}
+
 function render() {
   if (!scene) return
+  sceneUpdateError.value = ''
+  try { syncScene(scene) }
+  catch (failure) {
+    sceneUpdateError.value = graphicsDetail('Could not prepare the 3D scene.', failure)
+  }
+}
+
+function syncScene(scene: ReturnType<typeof createSceneManager>) {
   const placements = props.design.placements.map(committed => {
     const candidate = rebuildPreview.value?.placement
     const item = candidate?.id === committed.id ? candidate : committed
@@ -291,7 +305,7 @@ function render() {
       } : undefined
       return { ...item, type, part, properties, rigid, flexible: part ? flexiblePlacement(item, part) : undefined }
     } catch (error) {
-      graphicsError.value = error instanceof Error ? error.message : 'The flexible placement cannot be rendered.'
+      sceneUpdateError.value = graphicsDetail('Could not render a flexible placement.', error)
       return { ...item, type }
     }
   })
@@ -660,16 +674,23 @@ function checkClearance(instance: string, geometry: PlacementGeometry, board?: s
 
 onMounted(() => {
   if (!canvas.value) return
+  let renderer: WebGLRenderer
+  try { renderer = new WebGLRenderer({ canvas: canvas.value, antialias: true }) }
+  catch (failure) {
+    graphicsError.value = graphicsDetail('Could not create a WebGL context. Use the placement list to select an instance.', failure)
+    return
+  }
   try {
-    const renderer = new WebGLRenderer({ canvas: canvas.value, antialias: true })
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
     scene = createSceneManager({
       renderer, canvas: canvas.value,
       onNavigationChange: ({ zoom, minZoom, maxZoom }) => workspace.setReportedZoom(zoom, minZoom, maxZoom),
       onRender: () => {
+        drawError.value = ''
         const next = scene?.cameraQuaternion()
         if (next && next.some((coordinate, axis) => coordinate !== orientation.value[axis])) orientation.value = next
       },
+      onRenderError: failure => { drawError.value = graphicsDetail('Could not draw the 3D viewport.', failure) },
     })
     render()
     observer = observeElementSize(canvas.value, (width, height) => {
@@ -678,8 +699,12 @@ onMounted(() => {
     })
     document.addEventListener('visibilitychange', visibilityChanged)
     visibilityChanged()
-  } catch {
-    graphicsError.value = 'The 3D viewport requires WebGL. Use the placement list to select an instance.'
+  } catch (failure) {
+    observer?.disconnect()
+    if (scene) scene.dispose()
+    else renderer.dispose()
+    scene = undefined
+    graphicsError.value = graphicsDetail('Could not initialize the 3D scene. Use the placement list to select an instance.', failure)
   }
 })
 watch(() => props.design, () => {
@@ -1643,7 +1668,9 @@ function replaceCapacitor() {
         :can-paste="!!clipboard || hasGroupClipboard" :can-edit-selection="hasSelection" @action="wireMenuAction"
         @close="restore => { menu = undefined; if (restore) focus() }" />
     </div>
-    <p v-if="graphicsError">{{ graphicsError }}</p>
+    <p v-if="graphicsError || sceneUpdateError || drawError" class="assembly-graphics-message" role="alert">
+      {{ graphicsError || sceneUpdateError || drawError }}
+    </p>
     <p v-if="pendingPart" aria-live="polite">
       {{ pendingPart === 'LABEL' ? 'Click a board to place the annotation. Escape cancels.' : 'Click the assembly to place the instrument model. Escape cancels.' }}
     </p>
@@ -1770,9 +1797,16 @@ function replaceCapacitor() {
 </template>
 
 <style scoped>
-.assembly-viewport { position: relative; }
+.assembly-viewport { position: relative; block-size: max(12rem, 100cqb); }
 .assembly-viewport :deep(.workspace-navigator) { right: 12px; }
-canvas { display: block; width: 100%; height: 220px; touch-action: none; }
+canvas { display: block; width: 100%; height: 100%; touch-action: none; }
+.assembly-graphics-message {
+  position: sticky;
+  bottom: 0;
+  margin: 0;
+  padding: 6px 10px;
+  background: var(--cedl-danger-bg);
+}
 canvas.dragging { cursor: grabbing; }
 canvas.area-mode { cursor: crosshair; }
 .area-rectangle { position: absolute; border: 1px dashed var(--accent); background: #5ccbb822; pointer-events: none; }

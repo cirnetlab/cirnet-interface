@@ -31,6 +31,7 @@ test('runs a native AND projection and displays persisted digital evidence', asy
   await page.getByRole('button', { name: 'Close Project Manager', exact: true }).click()
   let nativeSchematicSha256: string | undefined
   if (nativeToken) {
+    await page.getByRole('button', { name: 'Native project', exact: true }).click()
     const fixture = join(import.meta.dirname, 'fixtures', 'native-and')
     const [library, schematic] = await Promise.all([
       readFile(join(fixture, 'lab-library.cirlib'), 'utf8'),

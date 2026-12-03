@@ -1,7 +1,7 @@
 import type { ComponentPose, MountBinding, Point3 } from '../../types/circuit'
 import { getPartForType, getPartForModule, MM_TO_WORLD, type PinnedPartDescriptor } from '../../data/partCatalog'
 import { getBreadboardTopology, type BreadboardTopology, type BreadboardContact } from '../connectivity/BreadboardTopology'
-import { moduleLocalToWorld, moduleWorldPose, worldToModuleLocal } from './modulePose'
+import { moduleLocalToWorld, worldToModuleLocal } from './modulePose'
 import { bodiesOverlap, moduleBodyEnvelope, moduleLeadsHitBody, moduleLeadsIntersect, moduleRigidLeadSegments } from './flexibleGeometry'
 
 const EPS = 0.00001

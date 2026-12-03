@@ -16,9 +16,7 @@
     "integrationOwner": "cirnet-remote"
   },
   "graphs": [
-    "1.0",
-    "1.1",
-    "1.2"
+    "1.3"
   ],
   "delivery": {
     "sameOrigin": true,

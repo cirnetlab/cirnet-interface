@@ -35,6 +35,7 @@ async function start(page: Page, waitForScene = false) {
 
 async function openStandardProject(page: Page) {
   const project = workbench(page)
+  await page.getByRole('button', { name: 'Native project', exact: true }).click()
   await project.getByLabel('Project helper token').fill(token!)
   const opened = page.waitForResponse(response => response.url().endsWith(':18173/project') &&
     response.request().method() === 'POST' && response.request().postDataJSON().action === 'open')
@@ -255,6 +256,7 @@ test('native import failure preserves the schematic and a project error exposes 
   await openStandardProject(page)
   const initialFooter = await footer(page).boundingBox()
   await documentSelect(page).selectOption('schematic')
+  await expect(workbench(page).getByLabel('Schematic drawing', { exact: true })).toBeVisible()
   const bytes = await contents(page).inputValue()
   await workbench(page).getByLabel('Apply CircuitGraph to the native schematic').setInputFiles({
     name: 'long-' + 'filename-'.repeat(25) + '.json',

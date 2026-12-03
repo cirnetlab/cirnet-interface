@@ -9,6 +9,7 @@
 
 ### Fixed
 
+- Restore native 3D and schematic rendering in the Light Workbench. Keep project management outside the design viewport and synchronize tabs with successfully loaded documents.
 - Keep mounted parts and annotations in place when deleting a breadboard in native assembly. Undo restores the original mounts and wiring.
 - Clear pending Inspector validation when the committed native source changes.
 - Apply the latest selected projection file to the current native schematic and discard reads from previous file or document selections.
@@ -27,6 +28,7 @@
 
 ### Changed
 
+- Record future graphics and schematic engine ownership and retain CircuitGraph 1.3 as the supported exchange version.
 - Unify dialogs, workbench popups and floating windows with the light theme. Place new windows in available workspace and expose open windows in the status bar.
 - Extend command search to editor and layout actions and standardize Ribbon group icons around the existing instrument artwork.
 - Group Interface source, tests, scripts and browser suites by responsibility. Discover nested tests and accept unambiguous targeted selectors.

@@ -42,8 +42,7 @@ function choose(card: PaletteCard) {
   // The palette will disappear. Retain a stable keyboard return target first.
   root.value?.querySelector?.<HTMLButtonElement>(`[data-group="${ui.activeRibbonGroup}"]`)?.focus()
   if (item.window) ui.openWindow(item.window)
-  else if (item.type === 'JUMPER') ui.selectEditor('3d')
-  else if (card.placeable) emit('component', item.type)
+  else if (item.type === 'JUMPER' || card.placeable) emit('component', item.type)
   ui.activeRibbonGroup = null
 }
 function drag(event: DragEvent, card: PaletteCard) {

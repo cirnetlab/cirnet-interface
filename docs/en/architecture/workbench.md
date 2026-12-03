@@ -2,11 +2,11 @@
 
 [Tiếng Việt](../../vi/architecture/workbench.md) · [Documentation](../index.md)
 
-One mounted Vue 3 workspace coordinates the active circuit document, Pinia state and the Three.js scene. Graph commands own document edits and history. The scene projects the graph and has transient interaction and rendering state. Wire bends, visual crossings, panel overlays and camera positions cannot create or change electrical connectivity.
+One mounted Vue 3 workspace coordinates the active native document, Pinia state and the 3D or schematic view. Native transactions own durable edits. The scene projects the design and has transient interaction and rendering state. Wire bends, visual crossings, panel overlays and camera positions cannot create or change electrical connectivity.
 
 | Owner | Boundary |
 | --- | --- |
-| Interface | Browser workbench, `CircuitGraph` commands and history, the Three.js breadboard projection, instrument panels and typed Lab client. |
+| Interface | Browser workbench, native edit requests and view history, the Three.js breadboard projection, instrument panels and typed Lab client. |
 | Contracts | Canonical schemas and catalog data, plus the packaged SDK used by the browser. |
 | Remote and station services | Remote authorizes Lab actions and owns the execution API and leases. Hardware enforces local protection and owns private FPGA access. The browser displays the service decisions. |
 
@@ -34,7 +34,7 @@ Selection and pointer placement live under `editor/selection/` and `editor/inter
 
 ## Graph and contract boundaries
 
-- The owner approved retiring Graph 1.0–1.2 from the development product on 2026-12-01. Native engineering resources own new authoring and the Projection Adapter produces CircuitGraph 1.3 for exchange. Remove a historical product path after its replacement preserves the relevant behavior and has passing verification. The current main workbench still uses earlier graph formats for operations under migration.
+- Native engineering resources are authoritative for authoring. The Projection Adapter produces CircuitGraph 1.3 for exchange and the browser accepts that version. Graph 1.0–1.2 rejection is covered by the contract boundary tests.
 - For native schematic 1.1 resources, the local helper saves inline byte images through Project Manager and Format Core. The byte editor shares MemoryImage validation with the existing Hex Editor. Asset-backed images and other word widths keep their authored data. The current Simulator worker has no memory-image execution service.
 - Generated DTOs and runtime validators from `@cirnet/contracts` define the REST and WebSocket boundaries. The selected Contracts npm package and test resources come from the reviewed artifact lock. The DEV allocator stays in build and test tooling.
 - Ribbon and drawer transforms update DOM layout without an extra draw of an unchanged canvas. Genuine scene or camera changes still draw. The native browser checks exercise the real scene and preserve the pixel oracle.
@@ -50,15 +50,53 @@ Standalone instrument previews and local editing exercise browser behavior. Pack
 
 ## Document and scene ownership
 
-The pure document core owns commands, history, serialization and revision tracking. The Pinia circuit facade coordinates those operations with the mounted Vue shell. Authentication, projects, workspace, station, execution, instruments and UI keep separate lifetimes. The execution and instrument stores coordinate through an application controller. Server routes enable Save, Save As and Export only after the requested document hydrates.
+The Workbench keeps its shell mounted, with editors scoped to the authenticated principal and the opened native project. The panel keeps loaded view state between tabs, retains history for the project and blocks switching when a raw edit is unsaved. Authentication, remote projects, workspace, station, execution, instruments and UI keep separate lifetimes. The execution and instrument stores coordinate through an application controller.
 
-Keep the future engine boundaries inside Interface. The shell coordinates interactions, project selection and Lab API calls. Vector code owns 2D paths and picking, Graphics owns scene objects and meshes, and the Schematic domain owns symbols, pins and connectivity. Renderers consume transient views of engineering data. Persistent edits go to the native transaction owner as each workflow migrates.
+The Workbench shell coordinates project selection, document revisions and Lab API calls. Renderers consume transient views of native documents. The native helper at `127.0.0.1:18173` owns persisted edits, with its existing token, origin and revision checks. The Projection Adapter owns the CircuitGraph 1.3 exchange projection.
 
 Scene resources stay outside Pinia. The renderer coalesces graph, camera and gesture updates into animation frames. Hidden, zero-sized and context-lost scenes pause. Resize and context restoration redraw. Unmount releases observers, controls, frames and GPU resources. The asset provider checks the preview models by revision and falls back to procedural visuals on import failure. [Instrument model guide](../guides/instrument-models.md)
 
 The current source skips an equivalent camera preset. When the previous draw took at least as long as the transition, the renderer applies the final pose directly. Both choices limit redundant rendering while keeping graph commands and electrical connectivity independent of view state. [Scene manager](../../../src/three/scene/SceneManager.ts)
 
 See the [workbench guide](../guides/workbench.md) for editor behavior and [verification](../contributing/verification.md) for the two browser test boundaries.
+
+## Engine extraction inventory
+
+The destinations below describe future ownership. The current Workbench uses
+the local implementations. This inventory records internal interfaces for
+separating them and does not define a package API.
+
+| Current source and interface | Destination and remaining dependencies |
+| --- | --- |
+| `src/three/{scene,camera,selection}/` and `StudioEnvironment.ts`. `createSceneManager` receives a `SceneRenderer`, a canvas, frame scheduling and notifications. It returns resize, suspend, projection, picking and disposal operations. `SceneContent`, `PickResult`, `EndpointPick`, `WireEditPick` and `NavigationSnapshot` are transient data. | `cirnet-graphics-3d`. Three.js, OrbitControls and browser canvas/WebGL are renderer dependencies. Frame and scene code stay independent of Vue, Pinia and transport. Scene configuration, catalog lookup, pose and wire route inputs still reach Interface modules. The host consumes the internal `WorkbenchViewport` commands and content availability without depending on Three.js objects. |
+| `src/three/{breadboard,labels,package,instruments,wires}/`, `ComponentModel.ts` and `PackageThumbnails.ts`. Procedural visuals, textures, lead and wire meshes, hit shapes, thumbnails and resource disposal. | `cirnet-graphics-3d` owns visual geometry. `src/data/{partCatalog,editorCatalog,leadProperties,labelProperties,instrumentVisuals}.ts` remain host inputs until catalog, text and instrument presentation inputs are separated. Preserve thumbnails and standalone instrument preview/export handlers. |
+| `src/geometry/{breadboard,placement}/`, `src/electrical/mounting/`, `src/wires/{routing,editing,presentation}/` and `src/editor/{interaction,selection}/`. Examples include `BreadboardGeometrySpec`, `WireRouteContext`, `solveWireRoute`, `PointerGestureSession` and `EditorSelection`. | Shared inputs to 3D placement and interaction. Keep viewport transforms, visual route previews and hit geometry with graphics. Keep mounting, occupied contacts, clearance, route feasibility and persisted route semantics with engineering/application ownership pending a separate decision. Tests also consume `FlexiblePlacementController` and generic selection and mount previews. Exact mechanical tables and mount and wire DTOs come from Contracts. |
+| `src/components/workbench/schematicLayout.ts` and the SVG viewport code in `NativeSchematicEditor.vue`. `fitSchematicCoordinates` subtracts native coordinates exactly before mapping to pixels. The editor uses SVG coordinate transforms and pointer handling. | `cirnet-graphics-2d` owns reusable viewport, primitive rendering and hit testing. Separate generic projection from the schematic-specific sheet fit. The current primitives and SVG interaction still live inside the Vue editor. A 2D package must be useful without Three.js or schematic document knowledge. |
+| `NativeSchematicEditor.vue`, `nativeDesign.ts` and `src/electrical/connectivity/`. The editor projects symbols, ports, connections and annotations into the sheet and emits typed `DesignEdit` requests. | `cirnet-schematic` owns symbol, port, connection, layout and edit semantics. Presentation can depend on `cirnet-graphics-2d`; the schematic semantics remain usable without rendering. Native DTOs and validation stay with their current owners. Breadboard contact topology is a shared Contracts input to 3D and assembly, and must not be copied into schematic ownership. |
+| `NativeProjectPanel.vue`, `NativeAssemblyEditor.vue`, `NativeSchematicEditor.vue`, `nativeJumperRoutes.ts` and `nativeAssemblyClipboard.ts`. | Interface hosts Vue/Pinia selection, mode and camera readouts, pointer focus and dialogs. Keep helper auth, revision bases, native transactions, Undo/Redo, drafts, projection and Lab operations in the host. The editor components still mix these bindings with rendering calls. Undo/Redo keeps project order and is available from the originating document. |
+
+Retain the [renderer and resource tests](../../../tests/rendering), [geometry and
+mount tests](../../../tests/geometry), [editor interaction tests](../../../tests/editor),
+[wire tests](../../../tests/wires), [instrument tests](../../../tests/instruments)
+and [native browser tests](../../../e2e/workbench/native-recovery.spec.ts).
+Keep the [browser render probes](../../../e2e/rendering), the
+[palette benchmark](../../../scripts/benchmarks/benchmark-component-palette.mjs)
+and its [frozen source baseline](../../../tests/fixtures/historical).
+Keep the independently tested component properties form for its exact SI
+input and catalog parameter behavior when extracting an authoring UI.
+Preserve the [icon manifest](../../../src/assets/icons/manifest.json),
+[instrument assets and provenance](../guides/instrument-models.md), Contracts
+resource provenance, npm notices and existing license texts. The
+[licensing review](../../../LICENSING.md) governs any future redistribution.
+
+Build each future engine as a separately versioned optional package. A host
+build selects only the capabilities it includes and can lazy-load a selected
+engine on first use. The host checks whether the compatible engine is present,
+whether the browser can initialize its rendering context and whether the
+requested document and resources are supported. Without the capability, it
+can explain the unavailable view and keep project operations and other installed
+views accessible. Package version ranges, export shapes, shared Three.js
+ownership and asset redistribution need agreement before extraction.
 
 ## Light Workbench
 

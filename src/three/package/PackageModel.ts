@@ -1,5 +1,5 @@
 import { Group, Mesh, MeshStandardMaterial, Vector3 } from 'three'
-import { getPartForType, getPartForModule, MM_TO_WORLD, type PartDefinition } from '../../data/partCatalog'
+import { getPartForType, getPartForModule, MM_TO_WORLD } from '../../data/partCatalog'
 import type { SceneComponent } from '../scene/SceneContent'
 import { inverseTransformPoint, isFlexibleMount, resolveFlexibleGeometry, rotationMatrix, subtractPoint } from '../../electrical/mounting/flexibleGeometry'
 

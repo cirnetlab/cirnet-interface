@@ -66,7 +66,21 @@ node scripts/test.mjs scripts/verification/test-runner.test.mjs
 
 `--all-script-tests` chạy toàn bộ tệp `*.test.mjs` tìm được theo cách đệ quy. [Scripts](../../../scripts) tách build và đóng gói, bootstrap Contracts, kiểm chứng, chạy trình duyệt, benchmark, xuất tài nguyên và tiện ích. Các launcher ở thư mục gốc giữ các lệnh tích hợp hiện có. [Spec và harness trình duyệt](../../../e2e) nhóm theo xác thực, dự án, bàn làm việc, dựng hình và Lab. Playwright tìm các spec trong thư mục con từ cấu hình hiện có.
 
-Đặt `CIRNET_E2E_BROWSER_CACHE` thành thư mục tuyệt đối bên ngoài để chọn bản Chromium đã ghim. Bộ kiểm thử nền tảng chạy trình kết xuất thật, camera, độ sâu và quyền sở hữu tài liệu trong trình duyệt mà không cần tài khoản máy chủ.
+Đặt `CIRNET_E2E_BROWSER_CACHE` thành thư mục tuyệt đối bên ngoài để chọn bản Chromium đã ghim. Bộ kiểm thử nền tảng kiểm tra dựng hình độ sâu và lưu quan sát đang chờ. Kiểm chứng khởi động dự án, New/Open, view 3D và sơ đồ, cùng thao tác đổi tab bằng các kịch bản Workbench native riêng.
+
+Dùng API Remote kiểm thử đã chuẩn bị và các đầu vào thông thường của trình
+chạy. Khởi động helper native với danh mục chuẩn đã xác minh và đường dẫn dự
+án mới dùng riêng cho kiểm thử. Cung cấp `CIRNET_E2E_NATIVE_PROJECT_TOKEN` và
+`CIRNET_E2E_STANDARD_CATALOG=selected` cho trình chạy Chromium.
+
+```powershell
+npm run test:e2e -- --forbid-only e2e/workbench/native-recovery.spec.ts
+```
+
+Dùng `e2e/rendering/graphics-recovery.spec.ts` để kiểm tra mất và khôi phục
+ngữ cảnh thật, cùng `e2e/workbench/light-theme.spec.ts` để thử dock co giãn
+và Focus Mode. Với kịch bản xác thực, chọn thêm fixture CircuitGraph 1.3 đã
+xác minh qua `CIRNET_E2E_NATIVE_PROJECTION_FILE` và một trạm Virtual Digital.
 
 Benchmark bảng linh kiện xác minh rồi đọc các fixture mã nguồn đã lưu trong repo theo [manifest đối chứng](../../../tests/fixtures/historical/40a4cad80be76a5b08943fab51ee2218cb7d7012/manifest.json). Revision Git gốc dùng để ghi nhận xuất xứ.
 

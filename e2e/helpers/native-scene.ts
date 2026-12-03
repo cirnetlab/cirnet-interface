@@ -8,7 +8,7 @@ import type { BreadboardTopology } from '../../src/electrical/connectivity/Bread
 interface NativeSceneProbe { scene: Object3D; camera: Camera; frames: number; trustedPointerDowns: number; trustedContextMenus: number;memory:{geometries:number;textures:number}; target?: number[] }
 type ProbedCanvas = HTMLCanvasElement & { nativeSceneProbe?: NativeSceneProbe }
 const topologies=JSON.parse(readFileSync(require.resolve('@cirnet/contracts/data/breadboardTopologies.json'),'utf8')) as {profiles:BreadboardTopology[]}
-export const workspaceCanvas = (page: Page) => page.getByLabel(/^(Assembly placement origins|Three-dimensional circuit workspace)$/)
+export const workspaceCanvas = (page: Page) => page.getByLabel('Assembly placement origins', { exact: true })
 
 /** Observe Three's own devtools event and every original native render. This
  * test probe supplies coordinates only; all edits use the actual pointer UI. */
@@ -41,7 +41,7 @@ export async function observeNativeScene(page: Page) {
       const value: unknown = (event as CustomEvent<unknown>).detail
       if (!isRenderer(value)) return
       const renderer = value, canvas = renderer.domElement as ProbedCanvas
-      if (!['Assembly placement origins', 'Three-dimensional circuit workspace'].includes(canvas.getAttribute('aria-label') ?? '')) return
+      if (canvas.getAttribute('aria-label') !== 'Assembly placement origins') return
       const original = renderer.render.bind(renderer)
       let trustedPointerDowns = 0, trustedContextMenus = 0
       const observedCameras = new WeakSet<Camera>()

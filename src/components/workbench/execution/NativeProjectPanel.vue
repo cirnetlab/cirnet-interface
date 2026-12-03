@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import type { CircuitGraphV13 } from '@cirnet/contracts/dto'
+import type { WorkbenchViewport } from '../../../config/workbenchViewport'
 import { useNativeWorkbench } from '../../../composables/workbench/useNativeWorkbench'
 import { useAuthStore } from '../../../stores/auth'
 import { useUiStore } from '../../../stores/workbench/ui'
@@ -30,22 +31,25 @@ interface NativeDocument {
   design?: NativeSchematic | NativeAssembly
 }
 
-const props = defineProps<{ locked: boolean; expanded?: boolean; main?: boolean }>()
+const props = defineProps<{ locked: boolean; main?: boolean }>()
 const emit = defineEmits<{ projected: [contents: string, name: string]; designChanged: [] }>()
 const token = ref(''), projectName = ref(''), projectIdentifier = ref('')
+const creating = ref(false)
 const tokenInput = ref<HTMLInputElement>(), newNameInput = ref<HTMLInputElement>(), importInput = ref<HTMLInputElement>()
 const assemblyEditor = ref<InstanceType<typeof NativeAssemblyEditor>>()
 const panel = ref<HTMLDetailsElement>()
 const project = ref<Summary>(), current = ref<NativeDocument>(), documentId = ref('')
 const contents = ref(''), registration = ref(''), assembly = ref('')
 const lastSchematic = ref('')
+const lastAssembly = ref('')
 const newLibraryId = ref(''), newLibraryName = ref(''), chosenLibrary = ref('')
 const busy = ref(false), error = ref(''), status = ref('')
 const recoveryScope = ref('')
 const recoveryError = ref('')
 const recoveryDraft = ref<Awaited<ReturnType<typeof readNativeDraft>>>()
 const recoveryWritten = ref(false)
-type HistoryEntry = { id: string; contents: string } | { id: string; resources: Record<string, string> }
+type HistoryChange = { id: string; contents: string } | { id: string; resources: Record<string, string> }
+type HistoryEntry = HistoryChange & { view: string }
 type BatchResult = { project: Summary; document: NativeDocument; history: Record<string, string> }
 const undo = ref<HistoryEntry[]>([]), redo = ref<HistoryEntry[]>([])
 const linkedDrawing = ref<NativeDocument>()
@@ -55,6 +59,8 @@ const variants = ref<NativeComponentVariant[]>([])
 const requestedPart = ref<{ type: string }>()
 const requestedAssemblyPart = ref<{ type: BenchInstrument | 'LABEL' }>()
 const dirty = computed(() => !!current.value && current.value.contents !== contents.value)
+const design = computed(() => current.value?.design)
+const editingDisabled = computed(() => dirty.value || busy.value || props.locked)
 const currentEntry = computed(() => project.value?.documents.find(document => document.id === documentId.value))
 const libraries = computed(() => project.value?.documents.filter(document => document.kind === 'library') ?? [])
 const libraryAlreadyLinked = computed(() => currentEntry.value?.links.some(
@@ -70,11 +76,11 @@ const ui = useUiStore()
 const projectionOwner = Symbol()
 let projectionRead = 0
 const canSave = computed(() => dirty.value && !busy.value)
-const canUndo = computed(() => !dirty.value && !busy.value && undo.value.length > 0)
-const canRedo = computed(() => !dirty.value && !busy.value && redo.value.length > 0)
+const canUndo = computed(() => !editingDisabled.value && undo.value.at(-1)?.view === documentId.value)
+const canRedo = computed(() => !editingDisabled.value && redo.value.at(-1)?.view === documentId.value)
 const canExport = computed(() => !!project.value && !dirty.value && !busy.value)
 const canImport = computed(() => !!schematic.value && !dirty.value && !busy.value)
-const viewport = computed(() => current.value?.design?.kind === 'assembly' && assemblyEditor.value ? {
+const viewport = computed<WorkbenchViewport | undefined>(() => current.value?.design?.kind === 'assembly' && assemblyEditor.value ? {
   fit: () => { assemblyEditor.value?.fit() },
   zoomIn: () => { assemblyEditor.value?.zoomIn() },
   zoomOut: () => { assemblyEditor.value?.zoomOut() },
@@ -83,6 +89,10 @@ const viewport = computed(() => current.value?.design?.kind === 'assembly' && as
 } : undefined)
 defineExpose({
   dirty, busy, canSave, canUndo, canRedo, canExport, canImport, viewport,
+  locked: computed(() => props.locked),
+  visibleEditor: computed(() => design.value ? design.value.kind === 'assembly' ? '3d' : 'schematic' :
+    current.value ? null : ui.activeEditor),
+  hasDesign: computed(() => !!design.value),
   projectName: computed(() => project.value?.name ?? ''), documentId,
   documents: computed(() => project.value?.documents ?? []),
   openFile, newProject, saveDocument, chooseDocument, showView, chooseCatalogPart,
@@ -154,34 +164,62 @@ async function perform(action: () => Promise<unknown>) {
   } finally { busy.value = false }
 }
 
-function openFile() {
+function openManager() {
   if (panel.value) panel.value.open = true
-  panel.value?.scrollIntoView({ block: 'nearest' })
-  void nextTick(() => tokenInput.value?.focus())
+}
+
+function openFile() {
+  creating.value = false
+  openManager()
+  void nextTick(() => (tokenInput.value ?? panel.value?.querySelector('summary'))?.focus())
 }
 
 function newProject() {
-  if (dirty.value || busy.value) return
-  if (project.value) closeProject()
-  openFile()
+  if (editingDisabled.value) return
+  creating.value = true
+  openManager()
   void nextTick(() => newNameInput.value?.focus())
 }
 
-function showView(kind: 'assembly' | 'schematic') {
-  if (dirty.value || busy.value) return
-  const available = project.value?.documents.filter(entry => entry.kind === kind) ?? []
-  const target = available.find(entry => entry.id === documentId.value) ?? available[0]
-  if (target && target.id !== documentId.value) chooseDocument(target.id)
+function showView(kind: 'assembly' | 'schematic', focus = false) {
+  if (dirty.value) {
+    status.value = 'Save or discard the local edit before switching views.'
+    return
+  }
+  if (editingDisabled.value) return
+  if (!project.value) {
+    ui.selectEditor(kind === 'assembly' ? '3d' : 'schematic')
+    if (focus) document.getElementById('native-workspace-heading')?.focus()
+    return
+  }
+  const remembered = kind === 'assembly' ? lastAssembly.value : lastSchematic.value
+  const available = project.value.documents.filter(entry => entry.kind === kind)
+  const target = available.find(entry => entry.id === documentId.value) ??
+    available.find(entry => entry.id === remembered) ?? available[0]
+  if (!target) {
+    status.value = kind === 'assembly' ? 'This project has no 3D assembly.' : 'This project has no schematic.'
+    return
+  }
+  if (target.id !== documentId.value) chooseDocument(target.id, focus)
+  else if (focus) focusEditor()
+}
+
+function focusEditor() {
+  void nextTick(() => {
+    if (design.value?.kind === 'assembly') assemblyEditor.value?.focus()
+    else document.getElementById('workbench-view-schematic')?.focus()
+  })
 }
 
 function chooseCatalogPart(type: string) {
-  if (dirty.value || busy.value) return
+  if (editingDisabled.value) return
+  if (type === 'JUMPER') { showView('assembly'); return }
   if (type === 'OSCILLOSCOPE' || type === 'GENERATOR' || type === 'LABEL' && current.value?.design?.kind === 'assembly') {
     const id = current.value?.design?.kind === 'assembly' ? documentId.value :
       project.value?.documents.find(row => row.kind === 'assembly')?.id
     if (!id) { openFile(); return }
     void perform(async () => {
-      if (id !== documentId.value) { await readDocument(id); clearHistory() }
+      if (id !== documentId.value) await readDocument(id)
       requestedAssemblyPart.value = { type }
       void nextTick(() => assemblyEditor.value?.focus())
     })
@@ -192,7 +230,6 @@ function chooseCatalogPart(type: string) {
   void perform(async () => {
     if (id !== documentId.value) {
       await readDocument(id)
-      clearHistory()
     }
     if (type === 'LABEL') { requestedPart.value = { type }; return }
     const selected = current.value!
@@ -202,7 +239,7 @@ function chooseCatalogPart(type: string) {
   })
 }
 
-function closeProject() {
+function clearProject() {
   project.value = undefined
   requestedAssemblyPart.value = undefined
   current.value = undefined
@@ -212,7 +249,9 @@ function closeProject() {
   registration.value = ''
   assembly.value = ''
   lastSchematic.value = ''
-  token.value = ''
+  lastAssembly.value = ''
+  variants.value = []
+  requestedPart.value = undefined
   newLibraryId.value = newLibraryName.value = chosenLibrary.value = ''
   recoveryScope.value = ''
   recoveryDraft.value = undefined
@@ -220,13 +259,26 @@ function closeProject() {
   clearHistory()
   emit('designChanged')
 }
+function closeProject() {
+  clearProject()
+  token.value = ''
+  creating.value = false
+}
 function openProject(create: boolean) {
+  if (editingDisabled.value) return
   void perform(async () => {
-    project.value = await call<Summary>(create
+    const opened = await call<Summary>(create
       ? { action: 'create', project_id: projectIdentifier.value.trim(), name: projectName.value.trim() }
       : { action: 'open' })
-    recoveryScope.value = project.value.recovery_scope
-      ? JSON.stringify([auth.principal?.principal_id ?? null, project.value.recovery_scope, project.value.project_id]) : ''
+    clearProject()
+    creating.value = false
+    project.value = opened
+    recoveryScope.value = opened.recovery_scope
+      ? JSON.stringify([auth.principal?.principal_id ?? null, opened.recovery_scope, opened.project_id]) : ''
+    const preferred = ui.activeEditor === '3d' ? 'assembly' : 'schematic'
+    const entry = opened.documents.find(document => document.kind === preferred) ??
+      opened.documents.find(document => document.kind === 'assembly' || document.kind === 'schematic')
+    if (entry) await readDocument(entry.id)
   })
 }
 function showDocument(id: string, opened: NativeDocument) {
@@ -236,6 +288,7 @@ function showDocument(id: string, opened: NativeDocument) {
   current.value = opened
   if (props.main && opened.design) ui.selectEditor(opened.design.kind === 'assembly' ? '3d' : 'schematic')
   if (opened.design?.kind === 'schematic') lastSchematic.value = id
+  if (opened.design?.kind === 'assembly') lastAssembly.value = id
   if (opened.design?.kind === 'assembly' && !lastSchematic.value) {
     const entry = project.value?.documents.find(row => row.id === id)
     const link = entry?.links.find(row => row.relationship === 'reference' &&
@@ -308,7 +361,9 @@ function addPhysicalLink(schematic: string, start: NativePhysicalEndpoint, end: 
   })
 }
 async function readDocument(id: string) {
-  showDocument(id, await call<NativeDocument>({ action: 'read', id }))
+  const opened = await call<NativeDocument>({ action: 'read', id })
+  if (project.value?.manifest_revision !== opened.manifest_revision) clearHistory()
+  showDocument(id, opened)
   await refreshRecoveryDraft(id)
 }
 watch(() => auth.nativeDraftTransferRevision, () => { void refreshRecoveryDraft(documentId.value) })
@@ -374,18 +429,18 @@ function clearHistory() {
   undo.value = []
   redo.value = []
 }
-function recordHistory(entry: HistoryEntry) {
-  undo.value = [...undo.value.slice(-7), entry]
+function recordHistory(entry: HistoryChange) {
+  undo.value = [...undo.value.slice(-7), { ...entry, view: documentId.value }]
   redo.value = []
 }
 function recordEdit(id: string, contents: string) { recordHistory({ id, contents }) }
-function chooseDocument(id: string) {
-  if (dirty.value || busy.value) return
+function chooseDocument(id: string, focus = false) {
+  if (editingDisabled.value || id === documentId.value) return
   void perform(async () => {
     await readDocument(id)
     variants.value = []
     chosenLibrary.value = ''
-    clearHistory()
+    if (focus) focusEditor()
   })
 }
 function basis({ manifest_revision, document_revision, resource_revisions }: NativeDocument) {
@@ -476,11 +531,11 @@ function applyHistory(direction: 'undo' | 'redo') {
   const selected = current.value
   const from = direction === 'undo' ? undo : redo, to = direction === 'undo' ? redo : undo
   const previous = from.value.at(-1)
-  if (!selected || previous === undefined || dirty.value || busy.value) return
+  if (!selected || previous?.view !== documentId.value || editingDisabled.value) return
   void perform(async () => {
     const target = previous.id === documentId.value ? selected : await call<NativeDocument>({ action: 'read', id: previous.id })
     if (target.manifest_revision !== selected.manifest_revision) throw new Error('The project changed. Reopen the document before retrying.')
-    let entry: HistoryEntry
+    let entry: HistoryChange
     if ('resources' in previous) {
       const result = await call<BatchResult>({ action: 'restore_design', id: previous.id,
         basis: basis(target), contents: previous.resources })
@@ -494,7 +549,7 @@ function applyHistory(direction: 'undo' | 'redo') {
       entry = { id: previous.id, contents: target.contents }
     }
     from.value = from.value.slice(0, -1)
-    to.value = [...to.value, entry]
+    to.value = [...to.value, { ...entry, view: previous.view }]
     status.value = direction === 'undo' ? 'Native edit undone.' : 'Native edit redone.'
   })
 }
@@ -616,118 +671,191 @@ function packageAction(action: 'export_package' | 'verify_package' | 'restore_pa
 </script>
 
 <template>
-  <details ref="panel" :open="expanded">
-    <summary>Edit a native project</summary>
-    <fieldset :disabled="busy || locked">
-      <legend>Local Project Manager</legend>
-      <template v-if="!project">
-        <label>Project helper token <input ref="tokenInput" v-model="token" type="password" autocomplete="off" spellcheck="false"></label>
-        <button type="button" @click="openProject(false)">Open native project</button>
-        <label>Native project ID <input v-model="projectIdentifier"></label>
-        <label>Native project name <input ref="newNameInput" v-model="projectName"></label>
-        <button type="button" :disabled="!projectIdentifier.trim() || !projectName.trim()" @click="openProject(true)">Create native project</button>
-      </template>
-      <template v-else>
-        <p>{{ project.name }}</p>
-        <button type="button" :disabled="dirty" @click="closeProject">Close native project</button>
-        <button v-if="project.standard_library_available" type="button" :disabled="busy" @click="initializeStandard">
-          Initialize standard workspace
-        </button>
-        <details>
-          <summary>Register native resources</summary>
-          <label>Document entries and contents (JSON)
-            <textarea v-model="registration" rows="3" spellcheck="false" />
-          </label>
-          <button type="button" :disabled="!registration.trim() || dirty" @click="register">Register documents</button>
-        </details>
-        <details>
-          <summary>Native libraries</summary>
-          <label>New library ID <input v-model="newLibraryId" maxlength="128"></label>
-          <label>New library name <input v-model="newLibraryName" maxlength="128"></label>
-          <button type="button" :disabled="dirty || !newLibraryId.trim() || !newLibraryName.trim()"
-            @click="createLibrary">Create native library</button>
-        </details>
-        <label>Native document
-          <select aria-label="Native document" :value="documentId" :disabled="dirty"
-            @change="chooseDocument(($event.target as HTMLSelectElement).value)">
-            <option disabled value="">Select a document</option>
-            <option v-for="item in project.documents" :key="item.id" :value="item.id">{{ item.title || item.id }} ({{ item.kind }})</option>
-          </select>
-        </label>
-        <template v-if="current">
-          <fieldset v-if="current.design && libraries.length" :disabled="dirty">
-            <legend>Library references</legend>
-            <label>Native library reference
-              <select v-model="chosenLibrary">
-                <option value="">Select a library</option>
-                <option v-for="library in libraries" :key="library.id" :value="library.id">{{ library.title || library.id }}</option>
-              </select>
-            </label>
-            <button type="button" :disabled="!chosenLibrary" @click="linkLibrary">
-              {{ libraryAlreadyLinked ? 'Unlink native library' : 'Link native library' }}
-            </button>
-          </fieldset>
-          <KeepAlive :max="2">
-            <NativeSchematicEditor v-if="current.design?.kind === 'schematic'" :key="documentId"
-              :design="current.design" :variants="variants" :requested-part="requestedPart" :disabled="dirty || busy"
-              @read-catalog="readCatalog" @edit="editDesign" @drop-catalog="dropCatalog" />
-            <NativeAssemblyEditor v-else-if="current.design?.kind === 'assembly'" ref="assemblyEditor" :key="documentId"
-              :design="current.design" :disabled="dirty || busy"
-              :schematics="project.documents.filter(document => document.kind === 'schematic')" :library="placementLibrary" :wiring-schematic="assemblySchematic"
-              :drawing="linkedDrawing?.design?.kind === 'schematic' ? linkedDrawing.design : undefined"
-              :requested-assembly-part="requestedAssemblyPart"
-              @edit="editDesign" @edit-schematic="editLinkedDrawing" @read="readAssemblyPlacements" @place="placeInAssembly"
-              @wire="addPhysicalLink" @replace-capacitor="replaceCapacitor" />
-          </KeepAlive>
-          <NativeAssemblyWiring v-if="current.design?.kind === 'assembly'" :key="'wiring:' + documentId"
-            :schematics="project.documents.filter(item => item.kind === 'schematic')" :disabled="dirty || busy"
-            :graph="wiring" @read="readWiring" @add="addPhysicalLink"
-            @remove="link => editDesign({ kind: 'remove_physical_link', link })" />
-          <NativeMemoryEditor v-if="current.design?.kind === 'schematic' && current.design.memory_instances"
-            :key="'memory:' + documentId" :design="current.design" :disabled="dirty || busy" @edit="editDesign" />
-          <template v-if="current.design">
-            <button type="button" :disabled="dirty || !undo.length" @click="applyHistory('undo')">Undo native edit</button>
-            <button type="button" :disabled="dirty || !redo.length" @click="applyHistory('redo')">Redo native edit</button>
-          </template>
-          <template v-if="recoveryDraft && !dirty">
-            <button type="button" v-if="recoveryDraft.documentRevision === current.document_revision" @click="restoreDraft">
-              Restore native draft
-            </button>
-            <label v-else>Recovery draft from an earlier revision
-              <textarea readonly :value="recoveryDraft.contents" rows="4" spellcheck="false" />
-            </label>
-            <button type="button" @click="perform(removeDraft)">Discard recovery draft</button>
-          </template>
-          <label>Native document contents
-            <textarea v-model="contents" rows="7" spellcheck="false" @input="keepDraft(($event.target as HTMLTextAreaElement).value)" />
-          </label>
-          <p v-if="dirty && recoveryWritten">Recovery copy saved in this browser.</p>
-          <button type="button" :disabled="!dirty" @click="saveDocument">Save native document</button>
-          <button type="button" :disabled="!dirty" @click="discardLocalEdit">Discard local edit</button>
-          <button v-if="currentEntry?.kind === 'library'" type="button" :disabled="dirty" @click="removeLibrary">Remove native library from project</button>
+  <div class="native-project-panel">
+    <div class="native-design-surface">
+      <div v-if="!design" class="native-empty">
+        <p v-if="!project">No native project open</p>
+        <p v-else-if="currentEntry">Select a design tab to edit the project.</p>
+        <p v-else-if="!project.documents.some(row => row.kind === 'assembly' || row.kind === 'schematic')">
+          Initialize the standard workspace or register native documents to start editing.
+        </p>
+        <p v-else>Select a native design document.</p>
+        <button v-if="!project" type="button" :disabled="locked" @click="openFile">Open Project Manager</button>
+      </div>
+      <KeepAlive v-if="project" :key="project.project_id" :max="2">
+        <NativeSchematicEditor v-if="design?.kind === 'schematic'" :key="documentId"
+          :design="design" :variants="variants" :requested-part="requestedPart" :disabled="editingDisabled"
+          @read-catalog="readCatalog" @edit="editDesign" @drop-catalog="dropCatalog" />
+        <NativeAssemblyEditor v-else-if="design?.kind === 'assembly'" ref="assemblyEditor" :key="documentId"
+          :design="design" :disabled="editingDisabled"
+          :schematics="project?.documents.filter(document => document.kind === 'schematic') ?? []" :library="placementLibrary" :wiring-schematic="assemblySchematic"
+          :drawing="linkedDrawing?.design?.kind === 'schematic' ? linkedDrawing.design : undefined"
+          :requested-assembly-part="requestedAssemblyPart"
+          @edit="editDesign" @edit-schematic="editLinkedDrawing" @read="readAssemblyPlacements" @place="placeInAssembly"
+          @wire="addPhysicalLink" @replace-capacitor="replaceCapacitor" />
+      </KeepAlive>
+      <NativeAssemblyWiring v-if="design?.kind === 'assembly'" :key="'wiring:' + documentId"
+        :schematics="project?.documents.filter(item => item.kind === 'schematic') ?? []" :disabled="editingDisabled"
+        :graph="wiring" @read="readWiring" @add="addPhysicalLink"
+        @remove="link => editDesign({ kind: 'remove_physical_link', link })" />
+      <NativeMemoryEditor v-if="design?.kind === 'schematic' && design.memory_instances"
+        :key="'memory:' + documentId" :design="design" :disabled="editingDisabled" @edit="editDesign" />
+    </div>
+    <div v-if="status || error || recoveryError" class="native-project-feedback">
+      <p v-if="status" role="status">{{ status }}</p>
+      <p v-if="error" role="alert">{{ error }}</p>
+      <p v-if="recoveryError" role="alert">{{ recoveryError }}</p>
+    </div>
+    <details ref="panel" class="native-project-manager">
+      <summary>Local Project Manager</summary>
+      <fieldset :disabled="busy || locked">
+        <legend>Local Project Manager</legend>
+        <template v-if="!project || creating">
+          <label>Project helper token <input ref="tokenInput" v-model="token" type="password" autocomplete="off" spellcheck="false"></label>
+          <button v-if="!project" type="button" @click="openProject(false)">Open native project</button>
+          <label>Native project ID <input v-model="projectIdentifier"></label>
+          <label>Native project name <input ref="newNameInput" v-model="projectName"></label>
+          <button type="button" :disabled="!projectIdentifier.trim() || !projectName.trim()" @click="openProject(true)">Create native project</button>
+          <button v-if="project" type="button" @click="creating = false">Cancel new project</button>
         </template>
-        <template v-if="schematic">
-          <label>Optional assembly
-            <select v-model="assembly" :disabled="dirty" @change="emit('designChanged')">
-              <option value="">Schematic only</option>
-              <option v-for="item in project.documents.filter(document => document.kind === 'assembly')" :key="item.id" :value="item.id">{{ item.title || item.id }}</option>
+        <template v-else>
+          <p>{{ project.name }}</p>
+          <button type="button" :disabled="dirty" @click="closeProject">Close native project</button>
+          <button v-if="project.standard_library_available" type="button" :disabled="busy" @click="initializeStandard">
+            Initialize standard workspace
+          </button>
+          <details>
+            <summary>Register native resources</summary>
+            <label>Document entries and contents (JSON)
+              <textarea v-model="registration" rows="3" spellcheck="false" />
+            </label>
+            <button type="button" :disabled="!registration.trim() || dirty" @click="register">Register documents</button>
+          </details>
+          <details>
+            <summary>Native libraries</summary>
+            <label>New library ID <input v-model="newLibraryId" maxlength="128"></label>
+            <label>New library name <input v-model="newLibraryName" maxlength="128"></label>
+            <button type="button" :disabled="dirty || !newLibraryId.trim() || !newLibraryName.trim()"
+              @click="createLibrary">Create native library</button>
+          </details>
+          <label>Native document
+          <select aria-label="Native document" :value="documentId" :disabled="dirty"
+              @change="chooseDocument(($event.target as HTMLSelectElement).value)">
+              <option disabled value="">Select a document</option>
+              <option v-for="item in project.documents" :key="item.id" :value="item.id">{{ item.title || item.id }} ({{ item.kind }})</option>
             </select>
           </label>
-          <label>Apply CircuitGraph to the native schematic
-            <input ref="importInput" type="file" accept=".json,application/json" :disabled="dirty" @change="reverseProjection">
-          </label>
+          <template v-if="current">
+            <fieldset v-if="current.design && libraries.length" :disabled="dirty">
+              <legend>Library references</legend>
+              <label>Native library reference
+                <select v-model="chosenLibrary">
+                  <option value="">Select a library</option>
+                  <option v-for="library in libraries" :key="library.id" :value="library.id">{{ library.title || library.id }}</option>
+                </select>
+              </label>
+              <button type="button" :disabled="!chosenLibrary" @click="linkLibrary">
+                {{ libraryAlreadyLinked ? 'Unlink native library' : 'Link native library' }}
+              </button>
+            </fieldset>
+            <template v-if="current.design">
+              <button type="button" :disabled="!canUndo" @click="applyHistory('undo')">Undo native edit</button>
+              <button type="button" :disabled="!canRedo" @click="applyHistory('redo')">Redo native edit</button>
+            </template>
+            <template v-if="recoveryDraft && !dirty">
+              <button type="button" v-if="recoveryDraft.documentRevision === current.document_revision" @click="restoreDraft">
+                Restore native draft
+              </button>
+              <label v-else>Recovery draft from an earlier revision
+                <textarea readonly :value="recoveryDraft.contents" rows="4" spellcheck="false" />
+              </label>
+              <button type="button" @click="perform(removeDraft)">Discard recovery draft</button>
+            </template>
+            <label>Native document contents
+              <textarea v-model="contents" rows="7" spellcheck="false" @input="keepDraft(($event.target as HTMLTextAreaElement).value)" />
+            </label>
+            <p v-if="dirty && recoveryWritten">Recovery copy saved in this browser.</p>
+            <button type="button" :disabled="!dirty" @click="saveDocument">Save native document</button>
+            <button type="button" :disabled="!dirty" @click="discardLocalEdit">Discard local edit</button>
+            <button v-if="currentEntry?.kind === 'library'" type="button" :disabled="dirty" @click="removeLibrary">Remove native library from project</button>
+          </template>
+          <template v-if="schematic">
+            <label>Optional assembly
+              <select v-model="assembly" :disabled="dirty" @change="emit('designChanged')">
+                <option value="">Schematic only</option>
+                <option v-for="item in project.documents.filter(document => document.kind === 'assembly')" :key="item.id" :value="item.id">{{ item.title || item.id }}</option>
+              </select>
+            </label>
+            <label>Apply CircuitGraph to the native schematic
+              <input ref="importInput" type="file" accept=".json,application/json" :disabled="dirty" @change="reverseProjection">
+            </label>
+          </template>
+          <button v-if="schematic || assemblySchematic" type="button" :disabled="dirty" @click="generate">Generate CircuitGraph 1.3</button>
+          <details>
+            <summary>Native project package</summary>
+            <button type="button" :disabled="dirty" @click="packageAction('export_package')">Export .cirpkg</button>
+            <button type="button" @click="packageAction('verify_package')">Verify .cirpkg</button>
+            <button type="button" @click="packageAction('restore_package')">Restore to new folder</button>
+          </details>
         </template>
-        <button v-if="schematic || assemblySchematic" type="button" :disabled="dirty" @click="generate">Generate CircuitGraph 1.3</button>
-        <details>
-          <summary>Native project package</summary>
-          <button type="button" :disabled="dirty" @click="packageAction('export_package')">Export .cirpkg</button>
-          <button type="button" @click="packageAction('verify_package')">Verify .cirpkg</button>
-          <button type="button" @click="packageAction('restore_package')">Restore to new folder</button>
-        </details>
-      </template>
-    </fieldset>
-    <p v-if="status" role="status">{{ status }}</p>
-    <p v-if="error" role="alert">{{ error }}</p>
-    <p v-if="recoveryError" role="alert">{{ recoveryError }}</p>
-  </details>
+      </fieldset>
+    </details>
+  </div>
 </template>
+
+<style scoped>
+.native-project-panel {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto auto;
+  gap: var(--cedl-gap);
+  min-block-size: 0;
+}
+.native-design-surface {
+  container-type: size;
+  min-inline-size: 0;
+  overflow: auto;
+  background: var(--cedl-white);
+  border: 1px solid var(--cedl-line);
+  border-radius: var(--cedl-radius);
+}
+.native-empty {
+  display: flex;
+  min-block-size: 100%;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  text-align: center;
+  color: var(--cedl-muted);
+}
+.native-project-manager {
+  padding: 6px 8px;
+  background: var(--cedl-panel);
+  border: 1px solid var(--cedl-line);
+  border-radius: var(--cedl-radius);
+}
+.native-project-manager summary { cursor: pointer; color: var(--cedl-blue); }
+.native-project-manager fieldset { min-inline-size: 0; }
+.native-project-manager > fieldset {
+  max-block-size: min(24dvh, 200px);
+  overflow: auto;
+  margin: 4px 0 0;
+  border-color: var(--cedl-line);
+}
+.native-project-feedback p { margin: 0; padding-inline: 4px; }
+.native-empty button, .native-project-panel :deep(fieldset button) {
+  color: var(--cedl-blue);
+  background: var(--cedl-panel);
+  border-color: var(--cedl-line);
+}
+.native-empty button:hover:not(:disabled), .native-project-panel :deep(fieldset button:hover:not(:disabled)) {
+  background: var(--cedl-hover);
+}
+.native-project-panel :deep(label) { color: var(--cedl-muted); }
+.native-project-panel :deep(:is(input:not([type=checkbox]), select, textarea)) {
+  color: var(--cedl-ink);
+  background: var(--cedl-white);
+  border-color: var(--cedl-line);
+}
+.native-project-panel :deep(:is([role=alert])) { color: var(--cedl-danger); }
+</style>

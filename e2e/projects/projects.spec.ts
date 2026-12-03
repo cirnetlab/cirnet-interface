@@ -33,6 +33,7 @@ async function createProject(page: Page, name: string) {
 
 async function openNative(page: Page, register = false) {
   const project = workbench(page)
+  await page.getByRole('button', { name: 'Native project', exact: true }).click()
   await project.getByLabel('Project helper token').fill(token!)
   const opened = page.waitForResponse(response => response.url().endsWith(':18173/project') &&
     response.request().method() === 'POST' && response.request().postDataJSON().action === 'open')
@@ -163,6 +164,7 @@ test('native projection Save As, deep-link reload and API restart preserve exact
   await expect(status(page)).toHaveText('Selected revision 2')
   await page.reload()
   await expect(status(page)).toHaveText('Selected revision 2')
+  await page.getByRole('button', { name: 'Native project', exact: true }).click()
   await expect(workbench(page).getByLabel('Project helper token')).toBeVisible()
 
   if (process.env.CIRNET_E2E_DATA_DIR) {

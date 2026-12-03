@@ -2,11 +2,11 @@
 
 [English](../../en/architecture/workbench.md) · [Mục lục](../index.md)
 
-Một bàn làm việc Vue 3 đang hoạt động phối hợp tài liệu mạch hiện tại, trạng thái Pinia và cảnh Three.js. Lệnh đồ thị quản lý chỉnh sửa tài liệu và lịch sử. Cảnh biểu diễn đồ thị và có trạng thái tương tác, dựng hình tạm thời. Điểm gấp dây, giao cắt hiển thị, panel phủ và vị trí camera không thể tạo hoặc đổi kết nối điện.
+Một bàn làm việc Vue 3 phối hợp tài liệu native hiện tại, trạng thái Pinia và view 3D hoặc sơ đồ. Giao dịch native quản lý chỉnh sửa lưu bền. Cảnh biểu diễn thiết kế và có trạng thái tương tác, dựng hình tạm thời. Điểm gấp dây, giao cắt hiển thị, panel phủ và vị trí camera không thể tạo hoặc đổi kết nối điện.
 
 | Bên sở hữu | Ranh giới |
 | --- | --- |
-| Interface | Bàn làm việc trên trình duyệt, lệnh và lịch sử `CircuitGraph`, biểu diễn breadboard bằng Three.js, panel thiết bị đo và client Lab có kiểu dữ liệu. |
+| Interface | Bàn làm việc trên trình duyệt, yêu cầu chỉnh sửa native và lịch sử view, biểu diễn breadboard bằng Three.js, panel thiết bị đo và client Lab có kiểu dữ liệu. |
 | Contracts | Schema và dữ liệu danh mục chuẩn, cùng gói SDK trình duyệt sử dụng. |
 | Remote và dịch vụ trạm | Remote phân quyền thao tác Lab và sở hữu API thực thi cùng lease. Hardware áp dụng bảo vệ cục bộ và sở hữu truy cập FPGA nội bộ. Trình duyệt hiển thị quyết định của dịch vụ. |
 
@@ -34,7 +34,7 @@ Chọn đối tượng và tương tác đặt linh kiện nằm trong `editor/s
 
 ## Ranh giới đồ thị và hợp đồng
 
-- Ngày 2026-12-01, chủ dự án phê duyệt ngừng dùng Graph 1.0–1.2 trong sản phẩm đang phát triển. Tài nguyên kỹ thuật native quản lý dữ liệu chỉnh sửa mới và Projection Adapter tạo CircuitGraph 1.3 để trao đổi. Mỗi luồng cũ chỉ được gỡ sau khi luồng thay thế bảo toàn chức năng liên quan và qua kiểm thử. Bàn làm việc chính hiện vẫn dùng các phiên bản đồ thị trước cho những thao tác đang chuyển đổi.
+- Tài nguyên kỹ thuật native là nguồn chuẩn khi chỉnh sửa. Projection Adapter tạo CircuitGraph 1.3 để trao đổi và trình duyệt tiếp nhận phiên bản này. Kiểm thử ranh giới hợp đồng kiểm tra việc từ chối Graph 1.0–1.2.
 - Với tài nguyên sơ đồ native 1.1, helper cục bộ lưu ảnh byte nội tuyến qua Project Manager và Format Core. Trình sửa byte dùng chung bộ kiểm tra MemoryImage với Hex Editor hiện có. Ảnh ghim bằng asset và dữ liệu có độ rộng từ khác giữ nguyên dữ liệu đã ghi. Worker Simulator hiện chưa có dịch vụ thực thi ảnh bộ nhớ.
 - DTO sinh tự động và bộ kiểm tra lúc chạy từ `@cirnet/contracts` định nghĩa ranh giới REST và WebSocket. Gói npm Contracts và tài nguyên kiểm thử lấy từ khóa gói đã xem xét. DEV allocator chỉ dùng trong công cụ build và kiểm thử.
 - Biến đổi ribbon và drawer cập nhật bố cục DOM mà không vẽ thêm canvas khi cảnh không đổi. Thay đổi thực sự của cảnh hoặc camera vẫn được vẽ. Kiểm tra trình duyệt độc lập dùng cảnh thật và giữ nguyên chuẩn đối chiếu pixel.
@@ -50,15 +50,52 @@ Trang xem trước thiết bị đo độc lập và thao tác chỉnh sửa c�
 
 ## Quyền quản lý tài liệu và cảnh
 
-Lõi tài liệu thuần quản lý lệnh, lịch sử, tuần tự hóa và theo dõi phiên bản. Lớp Pinia của mạch phối hợp các thao tác này với giao diện Vue đang mở. Xác thực, dự án, bàn làm việc, trạm, thực thi, thiết bị và UI có vòng đời riêng. Store thực thi và thiết bị phối hợp qua bộ điều khiển ứng dụng. Tuyến dự án máy chủ bật Save, Save As và Export sau khi tài liệu yêu cầu tải xong.
+Workbench giữ khung chính hoạt động và giới hạn các editor theo danh tính xác thực cùng dự án native đã mở. Panel giữ trạng thái giữa các tab, giữ lịch sử dự án và chặn đổi view khi có chỉnh sửa văn bản chưa lưu. Xác thực, dự án Remote, bàn làm việc, trạm, thực thi, thiết bị và UI có vòng đời riêng. Store thực thi và thiết bị phối hợp qua bộ điều khiển ứng dụng.
 
-Các ranh giới engine trong tương lai nằm bên trong Interface. Giao diện chính điều phối thao tác, chọn dự án và gọi Lab API. Vector quản lý đường 2D và chọn đối tượng, Graphics quản lý đối tượng cảnh và lưới, còn Schematic quản lý ký hiệu, chân và kết nối. Bộ dựng hình dùng các biểu diễn tạm của dữ liệu kỹ thuật. Mỗi luồng đã chuyển đổi gửi chỉnh sửa lưu bền qua giao dịch native.
+Khung Workbench điều phối chọn dự án, revision tài liệu và gọi Lab API. Bộ dựng hình nhận biểu diễn tạm thời của tài liệu native. Helper native tại `127.0.0.1:18173` sở hữu thao tác lưu và giữ các kiểm tra token, origin, revision hiện có. Projection Adapter sở hữu bản chiếu CircuitGraph 1.3 để trao đổi.
 
 Tài nguyên cảnh nằm ngoài Pinia. Bộ dựng hình gộp thay đổi đồ thị, camera và thao tác vào khung hình. Cảnh ẩn, kích thước bằng không hoặc mất ngữ cảnh sẽ tạm dừng. Đổi kích thước và khôi phục ngữ cảnh sẽ vẽ lại. Khi tháo cảnh, ứng dụng giải phóng bộ quan sát, điều khiển, khung hình và tài nguyên GPU. Bộ cung cấp tài nguyên kiểm tra phiên bản của mô hình xem trước và dùng mô hình tạo bằng mã khi nhập thất bại. [Hướng dẫn mô hình thiết bị](../guides/instrument-models.md)
 
 Mã nguồn hiện tại bỏ qua cấu hình camera định sẵn nếu góc nhìn tương đương. Khi lần vẽ trước mất ít nhất bằng thời lượng chuyển cảnh, bộ dựng hình áp dụng trực tiếp tư thế cuối. Hai quy tắc giảm lượt vẽ dư thừa và giữ lệnh đồ thị cùng kết nối điện độc lập với trạng thái hiển thị. [Bộ quản lý cảnh](../../../src/three/scene/SceneManager.ts)
 
 Xem [hướng dẫn bàn làm việc](../guides/workbench.md) về cách chỉnh sửa và [kiểm chứng](../contributing/verification.md) về hai phạm vi kiểm thử trình duyệt.
+
+## Kiểm kê để tách engine
+
+Các kho dưới đây là đích sở hữu trong tương lai. Workbench hiện dùng
+triển khai cục bộ. Bảng ghi giao diện nội bộ cần xem xét khi tách engine.
+API của các gói sẽ được quyết định sau.
+
+| Mã nguồn và giao diện hiện tại | Đích và phụ thuộc còn lại |
+| --- | --- |
+| `src/three/{scene,camera,selection}/` và `StudioEnvironment.ts`. `createSceneManager` nhận `SceneRenderer`, canvas, lập lịch khung hình và callback. Đầu ra có thao tác đổi kích thước, tạm dừng, chiếu, chọn và giải phóng. `SceneContent`, `PickResult`, `EndpointPick`, `WireEditPick` và `NavigationSnapshot` là dữ liệu tạm. | `cirnet-graphics-3d`. Bộ dựng hình phụ thuộc Three.js, OrbitControls và canvas/WebGL. Mã khung hình và cảnh độc lập với Vue, Pinia và lớp truyền tải. Cấu hình cảnh, tra danh mục, tư thế và đường dây vẫn dùng module Interface. Workbench dùng các lệnh và trạng thái có nội dung của `WorkbenchViewport` mà không cần đối tượng Three.js. |
+| `src/three/{breadboard,labels,package,instruments,wires}/`, `ComponentModel.ts` và `PackageThumbnails.ts`. Mô hình sinh bằng mã, texture, lưới chân và dây, hình học dùng để chọn, thumbnail và giải phóng tài nguyên. | `cirnet-graphics-3d` sở hữu hình học hiển thị. `src/data/{partCatalog,editorCatalog,leadProperties,labelProperties,instrumentVisuals}.ts` vẫn do host cung cấp đến khi tách đầu vào danh mục, chữ và thiết bị đo. Giữ thumbnail, trang xem trước và công cụ xuất thiết bị đo. |
+| `src/geometry/{breadboard,placement}/`, `src/electrical/mounting/`, `src/wires/{routing,editing,presentation}/` và `src/editor/{interaction,selection}/`. Ví dụ `BreadboardGeometrySpec`, `WireRouteContext`, `solveWireRoute`, `PointerGestureSession` và `EditorSelection`. | Đầu vào dùng chung cho đặt và tương tác 3D. Graphics sở hữu phép biến đổi vùng nhìn, bản xem trước đường dây và hình học dùng để chọn. Tạm giữ logic lắp, vị trí đã chiếm, khoảng hở, tính khả thi của đường dây và ngữ nghĩa dữ liệu lưu ở lớp kỹ thuật hoặc ứng dụng. Kiểm thử còn dùng `FlexiblePlacementController` và bản xem trước chọn, lắp tổng quát. Bảng cơ khí chính xác và DTO lắp, đi dây đến từ Contracts. |
+| `src/components/workbench/schematicLayout.ts` và vùng nhìn SVG trong `NativeSchematicEditor.vue`. `fitSchematicCoordinates` trừ tọa độ native chính xác trước khi đổi sang pixel. Editor dùng phép biến đổi tọa độ và xử lý con trỏ của SVG. | `cirnet-graphics-2d` sở hữu viewport, dựng hình nguyên thủy và hit testing dùng chung. Tách phép chiếu tổng quát khỏi căn vừa trang theo đặc thù sơ đồ. Primitive và tương tác SVG còn trong editor Vue. Gói 2D phải dùng được độc lập với Three.js và kiến thức về tài liệu sơ đồ. |
+| `NativeSchematicEditor.vue`, `nativeDesign.ts` và `src/electrical/connectivity/`. Editor chiếu ký hiệu, cổng, kết nối và chú thích lên trang, rồi phát yêu cầu `DesignEdit` có kiểu. | `cirnet-schematic` sở hữu ngữ nghĩa ký hiệu, cổng, kết nối, bố cục và chỉnh sửa. Phần hiển thị có thể dùng `cirnet-graphics-2d`. Ngữ nghĩa sơ đồ vẫn dùng được khi thiếu bộ dựng hình. DTO và xác thực dữ liệu native giữ nguyên chủ sở hữu. Tô pô tiếp điểm breadboard là đầu vào Contracts dùng chung cho 3D và bản lắp ráp. |
+| `NativeProjectPanel.vue`, `NativeAssemblyEditor.vue`, `NativeSchematicEditor.vue`, `nativeJumperRoutes.ts` và `nativeAssemblyClipboard.ts`. | Interface quản lý trạng thái chọn, chế độ và số liệu camera qua Vue/Pinia, focus và hộp thoại. Giữ xác thực helper, revision, giao dịch native, Undo/Redo, bản nháp, phép chiếu và thao tác Lab trong host. Các editor hiện còn trộn kết nối giao diện với lệnh dựng hình. Undo/Redo giữ thứ tự ở cấp dự án và được dùng từ tài liệu khởi tạo thao tác. |
+
+Giữ [kiểm thử dựng hình](../../../tests/rendering), [hình học và
+lắp](../../../tests/geometry), [tương tác](../../../tests/editor),
+[dây](../../../tests/wires), [thiết bị đo](../../../tests/instruments) và
+[kiểm thử trình duyệt native](../../../e2e/workbench/native-recovery.spec.ts).
+Giữ [probe dựng hình trong trình duyệt](../../../e2e/rendering),
+[benchmark bảng linh kiện](../../../scripts/benchmarks/benchmark-component-palette.mjs)
+và [baseline mã nguồn đã đóng băng](../../../tests/fixtures/historical).
+Giữ biểu mẫu thuộc tính linh kiện đã được kiểm thử độc lập để bảo toàn đầu
+vào SI chính xác và hành vi tham số danh mục khi tách giao diện chỉnh sửa.
+Bảo toàn [manifest biểu tượng](../../../src/assets/icons/manifest.json),
+[nguồn gốc tài nguyên thiết bị](../guides/instrument-models.md), nguồn gốc tài
+nguyên Contracts, thông báo giấy phép npm và các giấy phép hiện có.
+[Hồ sơ giấy phép](../../../LICENSING.md) quy định việc phân phối lại về sau.
+
+Mỗi engine tương lai là gói tùy chọn có phiên bản riêng. Bản build host chọn
+chỉ các khả năng cần có và có thể nạp engine đã chọn khi người dùng mở lần
+đầu. Host kiểm tra engine tương thích đã cài, trình duyệt có thể khởi tạo
+ngữ cảnh dựng hình và tài liệu cùng tài nguyên yêu cầu được hỗ trợ. Khi thiếu
+khả năng, host giải thích vì sao view chưa dùng được và giữ thao tác dự án
+cùng các view khác. Phạm vi phiên bản, hình thức export, sở hữu Three.js dùng
+chung và quyền phân phối lại tài nguyên cần được thống nhất trước khi tách.
 
 ## Workbench giao diện sáng
 

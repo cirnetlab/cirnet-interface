@@ -147,7 +147,6 @@
 .single-workspace-shell .system-message { color: var(--cedl-muted); }
 .single-workspace-shell .system-message-text { color: var(--cedl-ink); }
 .single-workspace-shell .system-message > button { color: var(--cedl-blue); }
-.single-workspace-shell .circuit-workspace { background: var(--cedl-canvas); }
 .workspace-view-bar {
   --view-left: calc(var(--drawer-left) + var(--cedl-gap));
   --view-right: var(--cedl-gap);
@@ -162,18 +161,37 @@
 }
 .explorer-open .workspace-view-bar { --view-left: calc(var(--drawer-left) + var(--cedl-left) + 2 * var(--cedl-gap)); }
 .properties-open .workspace-view-bar { --view-right: calc(var(--cedl-right) + 2 * var(--cedl-gap)); }
-.workspace-view-tabs {
+.workspace-view-heading {
   display: flex;
   align-items: center;
   height: var(--cedl-tab-height);
   background: var(--cedl-chrome);
 }
+.workspace-view-tabs {
+  display: flex;
+  align-self: stretch;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.workspace-project-command {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-inline-start: auto;
+  white-space: nowrap;
+  color: var(--cedl-blue);
+  background: var(--cedl-panel);
+  border-color: var(--cedl-line);
+}
+.workspace-project-command:hover { background: var(--cedl-hover); }
 .workspace-view-tabs > button {
   display: inline-flex;
   align-items: center;
   gap: var(--cedl-gap);
   height: 100%;
   border-radius: 0;
+  border-color: transparent;
   padding-inline: 10px;
   color: var(--cedl-blue);
   background: var(--cedl-chrome);
@@ -317,6 +335,7 @@
   .single-workspace-shell .app-titlebar { gap: 4px; padding-inline: 5px; }
   .workspace-view-tabs > button { padding-inline: 4px; }
   .workspace-view-tabs > button > .workbench-icon { display: none; }
+  .workspace-project-command > span { display: none; }
 }
 
 .property-manager .inspector-section > summary {
@@ -336,26 +355,6 @@
 }
 .explorer-open .workspace-stage { --editor-left: calc(var(--drawer-left) + var(--cedl-left) + 2 * var(--cedl-gap)); }
 .properties-open .workspace-stage { --editor-right: calc(var(--cedl-right) + 2 * var(--cedl-gap)); }
-.single-workspace-shell .circuit-workspace {
-  background: var(--cedl-chrome);
-}
-.workspace-3d-aperture {
-  position: absolute;
-  inset: var(--editor-top) var(--editor-right) var(--cedl-gap) var(--editor-left);
-  overflow: hidden;
-  border-radius: 0 0 var(--cedl-radius) var(--cedl-radius);
-  background: var(--cedl-canvas);
-}
-.workspace-3d-aperture > canvas {
-  /* Move the clipping container and preserve the camera's stage-sized projection. */
-  position: absolute;
-  top: calc(-1 * var(--editor-top));
-  left: calc(-1 * var(--editor-left));
-  width: calc(100% + var(--editor-left) + var(--editor-right));
-  height: calc(100% + var(--editor-top) + var(--cedl-gap));
-}
-.editor-inactive { visibility: hidden; pointer-events: none; }
-.schematic-editor-active .component-information { display: none; }
 .single-workspace-shell .floating-window[hidden] { display: none; }
 .single-workspace-shell .property-manager .floating-header { padding-inline: 10px 6px; }
 .property-manager .floating-header > .workbench-icon { color: var(--cedl-blue); }
@@ -427,45 +426,8 @@
 }
 .tool-rail .activity-destinations button { height: 34px; padding: 4px; }
 .tool-rail [role=toolbar] { flex-shrink: 0; }
-.schematic-workspace {
-  position: absolute;
-  inset: var(--editor-top) var(--editor-right) var(--cedl-gap) var(--editor-left);
-  overflow: auto;
-  padding: 12px 14px;
-  border: 1px solid var(--cedl-line);
-  border-radius: 0 0 var(--cedl-radius) var(--cedl-radius);
-  background-color: var(--cedl-white);
-  background-image: linear-gradient(#7593b21a 1px, transparent 1px), linear-gradient(90deg, #7593b21a 1px, transparent 1px);
-  background-size: 20px 20px;
-  color: var(--cedl-ink);
-  overscroll-behavior: contain;
-}
-.schematic-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; }
-.schematic-heading span, .schematic-note { color: var(--cedl-muted); font-size: 11px; }
-.schematic-sheet { position: relative; }
-.schematic-links { position: absolute; inset: 0; width: 100%; height: 100%; }
 .schematic-link { fill: none; stroke: var(--cedl-blue); stroke-width: 2; cursor: pointer; }
 .schematic-link:is(:hover, .selected) { stroke: var(--cedl-focus); stroke-width: 4; }
-.schematic-node {
-  position: absolute;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  overflow: hidden;
-  text-align: start;
-  border-color: var(--cedl-blue);
-  background: var(--cedl-white);
-}
-.schematic-node .workbench-icon { flex: 0 0 23px; width: 23px; height: 23px; color: var(--cedl-blue); }
-.schematic-node span { min-width: 0; }
-.schematic-node :is(strong, small) { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.schematic-node small { color: var(--cedl-muted); }
-.schematic-node:is(:hover, [aria-pressed=true]), .schematic-connection-list button[aria-pressed=true] { background: var(--cedl-selected); }
-.schematic-connection-list { width: fit-content; max-width: 100%; }
-.schematic-connection-list ul { padding: 0; list-style: none; }
-.schematic-connection-list button { background: var(--cedl-panel); overflow-wrap: anywhere; }
-.schematic-tools { color: var(--cedl-muted); white-space: nowrap; }
-.schematic-tools output { min-width: 38px; text-align: center; font-variant-numeric: tabular-nums; }
 .status-schematic { font-size: 11px; white-space: nowrap; color: var(--cedl-muted); }
 
 @media (max-width: 1180px) {
@@ -477,6 +439,4 @@
 }
 @media (max-width: 560px) {
   .app-titlebar .fullscreen-toggle { display: none; }
-  .single-workspace-shell .schematic-workspace { padding-inline: 8px; }
-  .schematic-heading span { display: block; }
 }

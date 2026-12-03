@@ -1,7 +1,21 @@
 import { expectEventConnection } from '../helpers/workbench-ui'
 import { test,expect,type Page } from '@playwright/test'
 import { randomUUID } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
 import { sessionCookies } from '../helpers/session-cookies'
+import { benchPlacement, nativeBoard, openAssemblyFixture } from '../helpers/native-assembly-fixture'
+import { workspaceCanvas } from '../helpers/native-scene'
+
+const workspace = (page: Page) => page.getByRole('main', { name: 'Circuit workbench', exact: true })
+
+async function openNativeAssembly(page: Page) {
+  if (!process.env.CIRNET_E2E_NATIVE_PROJECT_TOKEN || !process.env.CIRNET_E2E_STANDARD_CATALOG) {
+    throw new Error('Select a disposable native project helper and the standard catalog for this browser test.')
+  }
+  const board = benchPlacement('AUTH-BOARD', 'board', [0, 0, 0])
+  await openAssemblyFixture(page, { instances: [board], boards: [nativeBoard(board.id)] })
+  await expect(workspaceCanvas(page)).toBeVisible()
+}
 
 const password=()=>`test-${randomUUID()}`
 async function account(page:Page) {await page.getByRole('button',{name:'Open account',exact:true}).click()}
@@ -21,19 +35,34 @@ async function createUser(page:Page,username:string,secret:string,role:'STUDENT'
   await expect(page.getByLabel(`Role for ${username}`,{exact:true})).toHaveValue(role)
 }
 
-test('real login, explicit guest claim, logout and account controls preserve the workbench canvas',async({page,context})=>{
+test('real login, explicit guest claim and logout preserve the shell and isolate native editor state',async({page,context})=>{
+  const projection = process.env.CIRNET_E2E_NATIVE_PROJECTION_FILE
+  if (!projection) throw new Error('Select the verified CircuitGraph 1.3 fixture for Virtual Digital.')
   await page.goto('/')
-  const canvas=page.getByLabel('Three-dimensional circuit workspace',{exact:true})
-  await expect(canvas).toBeVisible()
-  await canvas.evaluate(element=>element.setAttribute('data-auth-canvas','preserved'))
-  await page.getByLabel('Open circuit file',{exact:true}).setInputFiles({name:'auth-draft.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify({schema_version:'1.0',circuit_id:'auth-draft',modules:[],connections:[],metadata:{name:'Auth draft'}}))})
-  await expect(page.locator('.project-title')).toContainText('Auth draft')
+  await openNativeAssembly(page)
+  await workspace(page).evaluate(element=>element.setAttribute('data-auth-shell','preserved'))
+  const canvas=workspaceCanvas(page)
+  const draft=page.getByLabel('Native document contents',{exact:true})
+  await draft.fill(await draft.inputValue() + '\n')
+  await expect(workspace(page).getByText('Recovery copy saved in this browser.')).toBeVisible()
   const guest=await (await context.request.get('/api/auth/session')).json()
-  const created=await context.request.post('/api/v2/experiments',{headers:{Origin:'http://127.0.0.1:14173','X-CIRNET-CSRF':guest.csrf_token},data:{station_id:'virtual-station-01',circuit_graph:{schema_version:'1.0',circuit_id:'guest-created',modules:[],connections:[]}}})
+  const headers={Origin:new URL(page.url()).origin,'X-CIRNET-CSRF':guest.csrf_token}
+  const project=await context.request.post('/api/projects',{headers,data:{name:'Guest ownership '+randomUUID(),description:''}})
+  expect(project.status()).toBe(201)
+  const {project_id}=await project.json()
+  const saved=await context.request.post(`/api/v3/projects/${project_id}/circuits`,{
+    headers,data:{name:'Guest CircuitGraph 1.3',graph:JSON.parse(await readFile(projection,'utf8'))},
+  })
+  expect(saved.status()).toBe(201)
+  const {document_id,revision}=await saved.json()
+  const created=await context.request.post('/api/v3/experiments',{headers,data:{
+    station_id:'virtual-station-01',circuit_document_id:document_id,circuit_revision:revision,
+  }})
   expect(created.status()).toBe(201)
   const experiment=await created.json()
   await login(page,'e2e_admin',process.env.CIRNET_E2E_ADMIN_PASSWORD!)
-  await expect(page.locator('.project-title')).not.toContainText('Auth draft')
+  await expect(canvas).toHaveCount(0)
+  await expect(workspace(page)).toHaveAttribute('data-auth-shell','preserved')
   await expect(page.getByRole('region',{name:'User administration'})).toBeVisible()
   const before=await (await context.request.get('/api/experiments')).json()
   expect(before.some((record:{experiment_id:string})=>record.experiment_id===experiment.experiment_id)).toBe(false)
@@ -55,11 +84,11 @@ test('real login, explicit guest claim, logout and account controls preserve the
   await page.getByRole('button',{name:'Sign out',exact:true}).click()
   await expect(page.getByRole('button',{name:'Sign in',exact:true})).toBeVisible()
   await page.getByRole('button',{name:'Close account',exact:true}).click()
-  await expect(canvas).toHaveAttribute('data-auth-canvas','preserved')
-  await expect(page.locator('.project-title')).not.toContainText('Auth draft')
+  await expect(workspace(page)).toHaveAttribute('data-auth-shell','preserved')
+  await expect(canvas).toHaveCount(0)
 })
 
-test('administrator creates users and revocation removes a live student session without remounting its canvas',async({page,browser})=>{
+test('administrator creates users and revocation clears the student editor without remounting the workbench',async({page,browser})=>{
   const suffix=randomUUID().slice(0,8),student=`student_${suffix}`,instructor=`teacher_${suffix}`,secret=password()
   await page.goto('/');await login(page,'e2e_admin',process.env.CIRNET_E2E_ADMIN_PASSWORD!)
   await createUser(page,student,secret,'STUDENT');await createUser(page,instructor,password(),'INSTRUCTOR')
@@ -68,14 +97,16 @@ test('administrator creates users and revocation removes a live student session 
     await studentPage.goto('/');await login(studentPage,student,secret)
     await expect(studentPage.getByRole('region',{name:'User administration'})).toBeHidden()
     await studentPage.getByRole('button',{name:'Close account',exact:true}).click()
-    const canvas=studentPage.getByLabel('Three-dimensional circuit workspace',{exact:true})
-    await canvas.evaluate(element=>element.setAttribute('data-auth-canvas','student-preserved'))
+    await openNativeAssembly(studentPage)
+    const canvas=workspaceCanvas(studentPage)
+    await workspace(studentPage).evaluate(element=>element.setAttribute('data-auth-shell','student-preserved'))
     await expectEventConnection(studentPage)
     const denied=await studentContext.request.get('/api/admin/users');expect(denied.status()).toBe(403)
     await page.getByRole('button',{name:`Disable ${student}`,exact:true}).click()
     await expect(page.getByRole('button',{name:`Enable ${student}`,exact:true})).toBeVisible()
     await expect(studentPage.getByRole('button',{name:'Open account',exact:true})).toHaveText('Account')
-    await expect(canvas).toHaveAttribute('data-auth-canvas','student-preserved')
+    await expect(canvas).toHaveCount(0)
+    await expect(workspace(studentPage)).toHaveAttribute('data-auth-shell','student-preserved')
     await account(studentPage);await expect(studentPage.getByRole('button',{name:'Sign in',exact:true})).toBeVisible()
   } finally {await studentContext.close()}
 })

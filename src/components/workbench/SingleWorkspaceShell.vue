@@ -24,7 +24,6 @@ const titleBar = ref<InstanceType<typeof AppTitleBar>>()
 const nativePanel = ref<InstanceType<typeof NativeProjectPanel>>()
 const principal = computed(() => auth.principal?.principal_id ?? null)
 watch(principal, () => native.selectSavedCircuit(undefined), { flush: 'sync' })
-watch(() => ui.activeEditor, editor => nativePanel.value?.showView(editor === '3d' ? 'assembly' : 'schematic'))
 function dismissWorkspaceOverlays(event: PointerEvent) {
   if (!(event.target instanceof Element)) return
   if (ui.notificationsOpen && !event.target.closest('#system-message-details, [aria-controls="system-message-details"]')) {
@@ -54,7 +53,6 @@ useLabNavigation()
     'properties-open': ui.propertiesOpen && ui.pinnedDocks.properties,
     'explorer-overlay': ui.explorerOpen && !ui.pinnedDocks.explorer,
     'properties-overlay': ui.propertiesOpen && !ui.pinnedDocks.properties,
-    'schematic-editor-active': ui.activeEditor === 'schematic',
   }" @pointerdown.capture="dismissWorkspaceOverlays">
     <a class="skip-link" href="#workspace">Skip to workspace</a>
     <AppTitleBar ref="titleBar" :native-panel="nativePanel" />
@@ -68,7 +66,7 @@ useLabNavigation()
       <WorkbenchRibbon :file-items="titleBar?.fileItems ?? []" :native-panel="nativePanel" @file-command="titleBar?.fileCommand($event)"
         @component="nativePanel?.chooseCatalogPart($event)" />
       <div class="workbench-body">
-        <ToolRail />
+        <ToolRail @edit="nativePanel?.showView('assembly', true)" />
         <main id="workspace" class="workspace-stage" tabindex="-1" aria-label="Circuit workbench">
           <WorkspaceViewBar :native-panel="nativePanel" @native-project="nativePanel?.openFile()" />
           <section id="native-workspace" class="native-workspace" aria-labelledby="native-workspace-heading" data-workspace-text-input>
@@ -77,7 +75,7 @@ useLabNavigation()
               <button type="button" @click="ui.openWindow('assignments')">Assignments</button>
               <button type="button" @click="ui.openWindow('projects')">Remote projects</button>
             </header>
-            <NativeProjectPanel :key="principal ?? 'signed-out'" ref="nativePanel" main :locked="!auth.ready" :expanded="true" />
+            <NativeProjectPanel :key="principal ?? 'signed-out'" ref="nativePanel" main :locked="!auth.ready" />
           </section>
           <ProjectExplorer :native-panel="nativePanel" />
           <FloatingWindowManager />
@@ -92,10 +90,18 @@ useLabNavigation()
 .native-workspace {
   position: absolute;
   inset: var(--editor-top) var(--editor-right) var(--cedl-gap) var(--editor-left);
-  padding: 14px 20px;
-  overflow: auto;
-  background: var(--wb-bg);
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: var(--cedl-gap);
+  min-inline-size: 0;
+  background: var(--cedl-chrome);
 }
-.native-workspace header { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; }
+.native-workspace header { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding-inline: 4px; }
 .native-workspace header h2 { margin: 0 auto 0 0; font-size: 1rem; }
+.native-workspace header button {
+  color: var(--cedl-blue);
+  background: var(--cedl-panel);
+  border-color: var(--cedl-line);
+}
+.native-workspace header button:hover { background: var(--cedl-hover); }
 </style>

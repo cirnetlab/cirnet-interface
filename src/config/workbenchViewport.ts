@@ -1,3 +1,12 @@
+/** Commands the workbench chrome needs from a mounted viewport. */
+export interface WorkbenchViewport {
+  readonly hasContent: boolean
+  fit(): void
+  zoomIn(): void
+  zoomOut(): void
+  focus(): void
+}
+
 export const ZOOM_MIN = 50
 export const ZOOM_MAX = 1000
 export const ZOOM_DEFAULT = 100

@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { createRemoteSessionScope } from '../../src/services/session/remoteScope'
+import { createRemoteSessionScope } from '../../src/application/remoteConnection'
 import { controlClientId } from '../../src/services/session/controlClient'
 
 test('session replacement aborts and closes prior remote work before clearing state and reconnecting',()=>{

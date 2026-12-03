@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, nextTick } from 'vue'
+import type { WorkbenchViewport } from '../../../config/workbenchViewport'
 import { useWorkspaceStore } from '../../../stores/workbench/workspace'
 import { useUiStore } from '../../../stores/workbench/ui'
 import WorkbenchIcon from '../chrome/WorkbenchIcon.vue'
 import SystemMessage from '../SystemMessage.vue'
 import WindowSwitcher from '../../windows/WindowSwitcher.vue'
-const props=defineProps<{ viewport?: { fit: () => void; zoomIn: () => void; zoomOut: () => void; focus: () => void; hasContent: boolean } }>()
+const props=defineProps<{ viewport?: WorkbenchViewport }>()
 const workspace=useWorkspaceStore(),ui=useUiStore()
 // Absorb numerical pose noise at the real camera limits.
 const zoomOutDisabled=computed(()=>workspace.zoom<=workspace.minZoom+Math.max(1,workspace.minZoom)*1e-10)

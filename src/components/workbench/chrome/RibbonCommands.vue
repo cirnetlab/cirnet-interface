@@ -47,8 +47,8 @@ const groups = computed<Group[]>(() => {
     case 'view':
       return [
         { label: 'Editor', actions: [
-          { label: 'Show 3D Simulation', icon: 'view-3d', pressed: ui.activeEditor === '3d', run: () => ui.selectEditor('3d') },
-          { label: 'Show Schematic', icon: 'schematic', pressed: ui.activeEditor === 'schematic', run: () => ui.selectEditor('schematic') },
+          { label: 'Show 3D Simulation', icon: 'view-3d', pressed: props.nativePanel?.visibleEditor === '3d', run: () => props.nativePanel?.showView('assembly') },
+          { label: 'Show Schematic', icon: 'schematic', pressed: props.nativePanel?.visibleEditor === 'schematic', run: () => props.nativePanel?.showView('schematic') },
           { label: 'Fit 3D circuit', icon: 'reset', disabled: !props.nativePanel?.viewport?.hasContent, run: open3D },
         ] },
         { label: 'Layout', actions: [
