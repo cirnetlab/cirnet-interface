@@ -33,8 +33,10 @@ interface NativeDocument {
 
 const props = defineProps<{ locked: boolean; main?: boolean }>()
 const emit = defineEmits<{ projected: [contents: string, name: string]; designChanged: [] }>()
-const token = ref(''), projectName = ref(''), projectIdentifier = ref('')
-const creating = ref(false)
+const activeToken = ref(''), projectName = ref(''), projectIdentifier = ref('')
+const pendingToken = ref('')
+const projectIntent = ref<'new' | 'open' | null>(null)
+const sessionVersion = ref(0)
 const tokenInput = ref<HTMLInputElement>(), newNameInput = ref<HTMLInputElement>(), importInput = ref<HTMLInputElement>()
 const assemblyEditor = ref<InstanceType<typeof NativeAssemblyEditor>>()
 const panel = ref<HTMLDetailsElement>()
@@ -60,6 +62,10 @@ const requestedPart = ref<{ type: string }>()
 const requestedAssemblyPart = ref<{ type: BenchInstrument | 'LABEL' }>()
 const dirty = computed(() => !!current.value && current.value.contents !== contents.value)
 const design = computed(() => current.value?.design)
+const visibleEditor = computed(() => design.value?.kind === 'assembly' ? '3d' :
+  design.value?.kind === 'schematic' ? 'schematic' : null)
+const canShowAssembly = computed(() => !props.locked && !!project.value?.documents.some(entry => entry.kind === 'assembly'))
+const canShowSchematic = computed(() => !props.locked && !!project.value?.documents.some(entry => entry.kind === 'schematic'))
 const editingDisabled = computed(() => dirty.value || busy.value || props.locked)
 const currentEntry = computed(() => project.value?.documents.find(document => document.id === documentId.value))
 const libraries = computed(() => project.value?.documents.filter(document => document.kind === 'library') ?? [])
@@ -80,7 +86,7 @@ const canUndo = computed(() => !editingDisabled.value && undo.value.at(-1)?.view
 const canRedo = computed(() => !editingDisabled.value && redo.value.at(-1)?.view === documentId.value)
 const canExport = computed(() => !!project.value && !dirty.value && !busy.value)
 const canImport = computed(() => !!schematic.value && !dirty.value && !busy.value)
-const viewport = computed<WorkbenchViewport | undefined>(() => current.value?.design?.kind === 'assembly' && assemblyEditor.value ? {
+const viewport = computed<WorkbenchViewport | undefined>(() => current.value?.design?.kind === 'assembly' && assemblyEditor.value?.navigationAvailable ? {
   fit: () => { assemblyEditor.value?.fit() },
   zoomIn: () => { assemblyEditor.value?.zoomIn() },
   zoomOut: () => { assemblyEditor.value?.zoomOut() },
@@ -90,26 +96,24 @@ const viewport = computed<WorkbenchViewport | undefined>(() => current.value?.de
 defineExpose({
   dirty, busy, canSave, canUndo, canRedo, canExport, canImport, viewport,
   locked: computed(() => props.locked),
-  visibleEditor: computed(() => design.value ? design.value.kind === 'assembly' ? '3d' : 'schematic' :
-    current.value ? null : ui.activeEditor),
-  hasDesign: computed(() => !!design.value),
+  visibleEditor, canShowAssembly, canShowSchematic, editingDisabled,
   projectName: computed(() => project.value?.name ?? ''), documentId,
   documents: computed(() => project.value?.documents ?? []),
-  openFile, newProject, saveDocument, chooseDocument, showView, chooseCatalogPart,
+  openFile, openProjectForm, newProject, saveDocument, chooseDocument, showView, chooseCatalogPart,
   importProjection: () => importInput.value?.click(),
   exportPackage: () => packageAction('export_package'),
   restorePackage: () => packageAction('restore_package'),
   undoEdit: () => applyHistory('undo'), redoEdit: () => applyHistory('redo'),
 })
-watch([documentId, current, token, dirty, () => props.locked], () => { projectionRead++ }, { flush: 'sync' })
-watch([project, documentId, current, assembly, lastSchematic, token, dirty, linkedDrawing], () => {
+watch([documentId, current, activeToken, dirty, () => props.locked], () => { projectionRead++ }, { flush: 'sync' })
+watch([project, documentId, current, assembly, lastSchematic, activeToken, dirty, linkedDrawing], () => {
   const selected = current.value
   const drawingId = schematic.value ? documentId.value :
     selected?.design?.kind === 'assembly' ? assemblySchematic.value || lastSchematic.value : ''
   const drawingRevision = selected?.resource_revisions[drawingId]
   const assemblyId = selected?.design?.kind === 'assembly' ? documentId.value : assembly.value || null
   const source = selected && drawingRevision && !dirty.value ? {
-    token: token.value.trim(), schematic: drawingId, assembly: assemblyId,
+    token: activeToken.value, schematic: drawingId, assembly: assemblyId,
     projectId: project.value?.project_id,
     assemblyRevision: assemblyId ? selected.resource_revisions[assemblyId] : undefined,
     manifestRevision: selected.manifest_revision, documentRevision: drawingRevision,
@@ -122,7 +126,7 @@ watch([project, documentId, current, assembly, lastSchematic, token, dirty, link
     workbench.setSchematic(drawingId || undefined, available, available ? edit : undefined)
   }
 }, { flush: 'sync' })
-watch([current, assemblySchematic, token], async ([selected, drawingId], _, onCleanup) => {
+watch([current, assemblySchematic, activeToken], async ([selected, drawingId], _, onCleanup) => {
   let stale = false
   onCleanup(() => { stale = true })
   linkedDrawing.value = undefined
@@ -143,8 +147,7 @@ onBeforeUnmount(() => {
   if (props.main) workbench.setSchematic(undefined, undefined)
 })
 
-async function call<T>(request: object): Promise<T> {
-  const credential = token.value.trim()
+async function call<T>(request: object, credential = activeToken.value): Promise<T> {
   if (!/^[a-f0-9]{64}$/.test(credential)) throw new Error('Enter the token printed by the native project helper.')
   try { return await nativeProjectRequest<T>(credential, request, controller.signal) }
   catch (failure) {
@@ -169,16 +172,27 @@ function openManager() {
 }
 
 function openFile() {
-  creating.value = false
   openManager()
   void nextTick(() => (tokenInput.value ?? panel.value?.querySelector('summary'))?.focus())
 }
 
+function openProjectForm() {
+  if (editingDisabled.value) { openFile(); return }
+  projectIntent.value = 'open'
+  openFile()
+}
+
 function newProject() {
   if (editingDisabled.value) return
-  creating.value = true
+  projectIntent.value = 'new'
   openManager()
   void nextTick(() => newNameInput.value?.focus())
+}
+
+function cancelProjectTransition() {
+  projectIntent.value = null
+  pendingToken.value = projectIdentifier.value = projectName.value = ''
+  error.value = ''
 }
 
 function showView(kind: 'assembly' | 'schematic', focus = false) {
@@ -187,11 +201,7 @@ function showView(kind: 'assembly' | 'schematic', focus = false) {
     return
   }
   if (editingDisabled.value) return
-  if (!project.value) {
-    ui.selectEditor(kind === 'assembly' ? '3d' : 'schematic')
-    if (focus) document.getElementById('native-workspace-heading')?.focus()
-    return
-  }
+  if (!project.value) return
   const remembered = kind === 'assembly' ? lastAssembly.value : lastSchematic.value
   const available = project.value.documents.filter(entry => entry.kind === kind)
   const target = available.find(entry => entry.id === documentId.value) ??
@@ -240,10 +250,13 @@ function chooseCatalogPart(type: string) {
 }
 
 function clearProject() {
+  sessionVersion.value++
   project.value = undefined
   requestedAssemblyPart.value = undefined
   current.value = undefined
   wiring.value = undefined
+  placementLibrary.value = undefined
+  linkedDrawing.value = undefined
   documentId.value = ''
   contents.value = ''
   registration.value = ''
@@ -255,30 +268,53 @@ function clearProject() {
   newLibraryId.value = newLibraryName.value = chosenLibrary.value = ''
   recoveryScope.value = ''
   recoveryDraft.value = undefined
+  recoveryWritten.value = false
   recoveryError.value = ''
   clearHistory()
   emit('designChanged')
 }
 function closeProject() {
+  if (editingDisabled.value) return
   clearProject()
-  token.value = ''
-  creating.value = false
+  activeToken.value = ''
+  cancelProjectTransition()
 }
 function openProject(create: boolean) {
   if (editingDisabled.value) return
+  const credential = pendingToken.value.trim()
   void perform(async () => {
-    const opened = await call<Summary>(create
+    let opened = await call<Summary>(create
       ? { action: 'create', project_id: projectIdentifier.value.trim(), name: projectName.value.trim() }
-      : { action: 'open' })
-    clearProject()
-    creating.value = false
-    project.value = opened
-    recoveryScope.value = opened.recovery_scope
-      ? JSON.stringify([auth.principal?.principal_id ?? null, opened.recovery_scope, opened.project_id]) : ''
+      : { action: 'open' }, credential)
+    if (project.value && credential === activeToken.value && opened.project_id === project.value.project_id &&
+        opened.manifest_revision === project.value.manifest_revision) {
+      cancelProjectTransition()
+      return
+    }
+    // Finish preparing a replacement workspace while the active session remains usable.
+    if (project.value && opened.standard_library_available && !opened.documents.length) {
+      opened = await call<Summary>({
+        action: 'initialize_standard', manifest_revision: opened.manifest_revision,
+      }, credential)
+    }
     const preferred = ui.activeEditor === '3d' ? 'assembly' : 'schematic'
     const entry = opened.documents.find(document => document.kind === preferred) ??
       opened.documents.find(document => document.kind === 'assembly' || document.kind === 'schematic')
-    if (entry) await readDocument(entry.id)
+    const first = entry && await call<NativeDocument>({ action: 'read', id: entry.id }, credential)
+    if (first && ((first.design && first.design.kind !== entry?.kind) || first.manifest_revision !== opened.manifest_revision)) {
+      throw new Error('The project changed while opening its design. Open the project again.')
+    }
+    if (controller.signal.aborted || props.locked || dirty.value) return
+    clearProject()
+    activeToken.value = credential
+    cancelProjectTransition()
+    project.value = opened
+    recoveryScope.value = opened.recovery_scope
+      ? JSON.stringify([auth.principal?.principal_id ?? null, opened.recovery_scope, opened.project_id]) : ''
+    if (entry && first) {
+      showDocument(entry.id, first)
+      await refreshRecoveryDraft(entry.id)
+    }
   })
 }
 function showDocument(id: string, opened: NativeDocument) {
@@ -362,6 +398,10 @@ function addPhysicalLink(schematic: string, start: NativePhysicalEndpoint, end: 
 }
 async function readDocument(id: string) {
   const opened = await call<NativeDocument>({ action: 'read', id })
+  const kind = project.value?.documents.find(entry => entry.id === id)?.kind
+  if (opened.design && opened.design.kind !== kind) {
+    throw new Error('The helper did not return the selected design.')
+  }
   if (project.value?.manifest_revision !== opened.manifest_revision) clearHistory()
   showDocument(id, opened)
   await refreshRecoveryDraft(id)
@@ -442,6 +482,12 @@ function chooseDocument(id: string, focus = false) {
     chosenLibrary.value = ''
     if (focus) focusEditor()
   })
+}
+function selectDocument(select: HTMLSelectElement) {
+  const target = select.value
+  // The select reflects the last acknowledged document, even on a failed load.
+  select.value = documentId.value
+  chooseDocument(target)
 }
 function basis({ manifest_revision, document_revision, resource_revisions }: NativeDocument) {
   return { manifest_revision, document_revision, resource_revisions }
@@ -570,7 +616,7 @@ function register() {
 }
 function initializeStandard() {
   const selected = project.value
-  if (!selected?.standard_library_available) return
+  if (!selected?.standard_library_available || editingDisabled.value) return
   void perform(async () => {
     project.value = await call<Summary>({
       action: 'initialize_standard', manifest_revision: selected.manifest_revision,
@@ -682,7 +728,7 @@ function packageAction(action: 'export_package' | 'verify_package' | 'restore_pa
         <p v-else>Select a native design document.</p>
         <button v-if="!project" type="button" :disabled="locked" @click="openFile">Open Project Manager</button>
       </div>
-      <KeepAlive v-if="project" :key="project.project_id" :max="2">
+      <KeepAlive v-if="project" :key="sessionVersion" :max="2">
         <NativeSchematicEditor v-if="design?.kind === 'schematic'" :key="documentId"
           :design="design" :variants="variants" :requested-part="requestedPart" :disabled="editingDisabled"
           @read-catalog="readCatalog" @edit="editDesign" @drop-catalog="dropCatalog" />
@@ -710,18 +756,23 @@ function packageAction(action: 'export_package' | 'verify_package' | 'restore_pa
       <summary>Local Project Manager</summary>
       <fieldset :disabled="busy || locked">
         <legend>Local Project Manager</legend>
-        <template v-if="!project || creating">
-          <label>Project helper token <input ref="tokenInput" v-model="token" type="password" autocomplete="off" spellcheck="false"></label>
-          <button v-if="!project" type="button" @click="openProject(false)">Open native project</button>
-          <label>Native project ID <input v-model="projectIdentifier"></label>
-          <label>Native project name <input ref="newNameInput" v-model="projectName"></label>
-          <button type="button" :disabled="!projectIdentifier.trim() || !projectName.trim()" @click="openProject(true)">Create native project</button>
-          <button v-if="project" type="button" @click="creating = false">Cancel new project</button>
+        <template v-if="!project || projectIntent">
+          <label>Project helper token <input ref="tokenInput" v-model="pendingToken" type="password" autocomplete="off" spellcheck="false"></label>
+          <button v-if="!project || projectIntent === 'open'" type="button" @click="openProject(false)">Open native project</button>
+          <template v-if="!project || projectIntent === 'new'">
+            <label>Native project ID <input v-model="projectIdentifier"></label>
+            <label>Native project name <input ref="newNameInput" v-model="projectName"></label>
+            <button type="button" :disabled="!projectIdentifier.trim() || !projectName.trim()" @click="openProject(true)">Create native project</button>
+          </template>
+          <button v-if="project" type="button" @click="cancelProjectTransition">
+            {{ projectIntent === 'new' ? 'Cancel new project' : 'Cancel open project' }}
+          </button>
         </template>
         <template v-else>
           <p>{{ project.name }}</p>
+          <button type="button" :disabled="dirty" @click="openProjectForm">Switch native project</button>
           <button type="button" :disabled="dirty" @click="closeProject">Close native project</button>
-          <button v-if="project.standard_library_available" type="button" :disabled="busy" @click="initializeStandard">
+          <button v-if="project.standard_library_available" type="button" :disabled="editingDisabled" @click="initializeStandard">
             Initialize standard workspace
           </button>
           <details>
@@ -740,7 +791,7 @@ function packageAction(action: 'export_package' | 'verify_package' | 'restore_pa
           </details>
           <label>Native document
           <select aria-label="Native document" :value="documentId" :disabled="dirty"
-              @change="chooseDocument(($event.target as HTMLSelectElement).value)">
+              @change="selectDocument($event.target as HTMLSelectElement)">
               <option disabled value="">Select a document</option>
               <option v-for="item in project.documents" :key="item.id" :value="item.id">{{ item.title || item.id }} ({{ item.kind }})</option>
             </select>

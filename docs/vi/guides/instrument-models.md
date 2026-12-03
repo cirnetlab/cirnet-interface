@@ -2,7 +2,7 @@
 
 [English](../../en/guides/instrument-models.md) · [Mục lục](../index.md)
 
-Hai mục thiết bị trong bảng linh kiện là mô hình hiển thị. Bàn làm việc dùng factory tạo mô hình bằng mã cùng quy trình đặt, chọn, biến đổi, Undo/Redo và lưu đồ thị hiện có. Màn hình 3D minh họa mặt trước thiết bị. Thao tác đo hoặc phát tín hiệu thực tế tách riêng và phụ thuộc profile trạm cùng trình điều khiển. Xem [hướng dẫn bàn làm việc](workbench.md).
+Hai mục thiết bị trong bảng linh kiện là mô hình hiển thị. Bàn làm việc dùng factory tạo mô hình bằng mã để đặt, chọn và biến đổi. Giao dịch bản lắp ráp native lưu tư thế mô hình và hỗ trợ Undo/Redo. Màn hình 3D minh họa mặt trước thiết bị. Thao tác đo hoặc phát tín hiệu thực tế tách riêng và phụ thuộc profile trạm cùng trình điều khiển. Xem [hướng dẫn bàn làm việc](workbench.md).
 
 ## Quy ước tọa độ và tài nguyên
 

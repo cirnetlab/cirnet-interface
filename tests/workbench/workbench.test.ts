@@ -231,7 +231,7 @@ function setAuthoredInput(contents: string, value: string) {
   return JSON.stringify(document)
 }
 
-async function mountNativeProject(context: TestContext) {
+async function mountNativeProject(context: TestContext, replacement?: (action: string, id?: string) => Response) {
   const fixture = await readFile('e2e/lab/fixtures/native-and/schematic.cirsch', 'utf8')
   const alternate = JSON.stringify({ ...JSON.parse(fixture), id: 'alternate' })
   const documents = new Map([['schematic', fixture], ['alternate', alternate]])
@@ -257,6 +257,9 @@ async function mountNativeProject(context: TestContext) {
     assert.equal(String(url), 'http://127.0.0.1:18173/project')
     const request = JSON.parse(String(options?.body))
     operations.push(request)
+    if (replacement && new Headers(options?.headers).get('authorization') === 'Bearer ' + 'd'.repeat(64)) {
+      return replacement(request.action, request.id)
+    }
     if (request.action === 'open') return Response.json(summary())
     if (request.action === 'read') {
       assert.ok(documents.has(request.id))
@@ -319,6 +322,54 @@ async function mountNativeProject(context: TestContext) {
   await choose('schematic')
   return { documents, operations, fixture, alternate, native, view, click, choose }
 }
+
+test('replacement promotes its credential only after initialization and document load succeed', async context => {
+  const replacementBytes = '{"replacement":true}'
+  const opened = { project_id: 'replacement', name: 'Replacement project', manifest_revision: 'before',
+    documents: [], standard_library_available: true }
+  const initialized = { ...opened, manifest_revision: 'after',
+    documents: [{ id: 'schematic', kind: 'schematic', title: 'Schematic', links: [] }] }
+  const stages: string[] = []
+  let failure = 'initialize_standard'
+  const { view, click, native, fixture } = await mountNativeProject(context, (action, id) => {
+    stages.push(action)
+    if (action === failure) return Response.json({ message: 'Replacement step failed.' }, { status: 422 })
+    if (action === 'open') return Response.json(opened)
+    if (action === 'initialize_standard') return Response.json(initialized)
+    if (action === 'export_package') return Response.json({ file: 'replacement.cirpkg' })
+    assert.equal(action, 'read')
+    assert.equal(id, 'schematic')
+    return Response.json({
+      contents: replacementBytes, manifest_revision: 'after', document_revision: 'replacement-r1',
+      resource_revisions: { schematic: 'replacement-r1' },
+      design: { kind: 'schematic', sheets: [], symbols: [], points: [], wires: [] },
+    })
+  })
+  const contents = () => Reflect.get(view.all().find(node => node.tag === 'textarea' && node.props.rows === '7')!, 'value')
+  await click('Switch native project')
+  view.input(view.find('input', 'type', 'password'), 'd'.repeat(64))
+  await click('Open native project')
+  assert.deepEqual(stages, ['open', 'initialize_standard'])
+  assert.ok(view.text().includes('Replacement step failed.'))
+  assert.equal(native.nativeDocumentId.value, 'schematic')
+
+  failure = 'read'
+  await click('Open native project')
+  assert.deepEqual(stages.slice(-3), ['open', 'initialize_standard', 'read'])
+  await click('Cancel open project')
+  assert.equal(contents(), fixture)
+
+  failure = ''
+  await click('Switch native project')
+  view.input(view.find('input', 'type', 'password'), 'd'.repeat(64))
+  await click('Open native project')
+  assert.deepEqual(stages.slice(-3), ['open', 'initialize_standard', 'read'])
+  assert.equal(contents(), replacementBytes)
+  assert.ok(view.text().includes('Replacement project'))
+  await click('Export .cirpkg')
+  assert.equal(stages.at(-1), 'export_package')
+  assert.ok(view.text().includes('Exported replacement.cirpkg'))
+})
 
 test('native Undo and Redo commit independent revisions and a new native edit drops the redo branch', async context => {
   const { native, documents, operations, view, click, choose, fixture, alternate } = await mountNativeProject(context)

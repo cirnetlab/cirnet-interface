@@ -71,6 +71,8 @@ const placement = computed(() => props.design.placements.find(item => item.id ==
 const graphicsError = ref('')
 const sceneUpdateError = ref('')
 const drawError = ref('')
+const sceneReady = ref(false)
+const navigationAvailable = computed(() => sceneReady.value && !graphicsError.value && !drawError.value)
 const orientation = ref<[number, number, number, number]>([0, 0, 0, 1])
 const dragging = ref(false)
 const schematic = ref('')
@@ -227,7 +229,7 @@ function fit() { cancelArea(); scene?.fitCircuit() }
 function zoomIn() { cancelArea(); if (scene) scene.setZoom(scene.zoomPercent() + ZOOM_STEP) }
 function zoomOut() { cancelArea(); if (scene) scene.setZoom(scene.zoomPercent() - ZOOM_STEP) }
 function focus() { canvas.value?.focus() }
-defineExpose({ fit, zoomIn, zoomOut, focus })
+defineExpose({ fit, zoomIn, zoomOut, focus, navigationAvailable })
 
 function navigate(action: (controller: ReturnType<typeof createSceneManager>) => void) {
   finishDrag()
@@ -699,6 +701,7 @@ onMounted(() => {
     })
     document.addEventListener('visibilitychange', visibilityChanged)
     visibilityChanged()
+    sceneReady.value = true
   } catch (failure) {
     observer?.disconnect()
     if (scene) scene.dispose()
@@ -1659,7 +1662,7 @@ function replaceCapacitor() {
         @pointerup="finishDrag" @pointercancel="finishDrag" @lostpointercapture="finishDrag"
         @webglcontextlost="loseContext" @webglcontextrestored="restoreContext" />
       <div v-if="areaRect" class="area-rectangle" :style="areaStyle" aria-hidden="true" />
-      <WorkspaceNavigator v-if="!graphicsError" :camera-quaternion="orientation"
+      <WorkspaceNavigator v-if="navigationAvailable" :camera-quaternion="orientation"
         @orbit="(degrees, pitch) => navigate(controller => controller.orbit(degrees, pitch))"
         @pan="(horizontal, forward) => navigate(controller => controller.pan(horizontal, forward))"
         @set-view="direction => navigate(controller => controller.setViewOrientation(direction))"
@@ -1688,7 +1691,7 @@ function replaceCapacitor() {
       @color="color => jumper ? editRoute({ ...wireVisual, color }) : workspace.wireColor = color"
       @mode="routeMode => jumper ? editRoute({ ...wireVisual, routeMode }) : workspace.wireRouteMode = routeMode"
       @add="addBend()" @remove="removeBend" @stack="editStack" @route-key="keydown" />
-    <button type="button" :disabled="disabled || !design.placements.length || !!graphicsError" @click="fit">
+    <button type="button" :disabled="disabled || !design.placements.length || !navigationAvailable" @click="fit">
       Fit assembly
     </button>
     <label>Assembly placement

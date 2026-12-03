@@ -22,7 +22,7 @@ function setup(context: TestContext) {
     projectName: 'Native lab', documentId: 'schematic',
     dirty: false, busy: false, canSave: false, canExport: true, canImport: true,
     canUndo: true, canRedo: false,
-    newProject: () => calls.push('new'), openFile: () => calls.push('open'),
+    newProject: () => calls.push('new'), openProjectForm: () => calls.push('open'),
     saveDocument: () => calls.push('save'), importProjection: () => calls.push('import'),
     exportPackage: () => calls.push('export-package'), restorePackage: () => calls.push('restore-package'),
     undoEdit: () => calls.push('undo'), redoEdit: () => calls.push('redo'),

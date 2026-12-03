@@ -18,7 +18,7 @@ Interface gom các tính năng liên quan trong từng lớp có ranh giới ph�
 | --- | --- |
 | [`src/components/workbench/`](../../../src/components/workbench) và [`src/components/windows/`](../../../src/components/windows) | Khung bàn làm việc Vue, vùng quan sát, ribbon và phần hiển thị cửa sổ. Cửa sổ thiết bị hiển thị điều khiển và kết quả quan sát. |
 | [`src/composables/`](../../../src/composables) và [`src/editor/`](../../../src/editor) | Kết nối giao diện và xử lý thao tác đặt, chọn, chỉnh sửa linh kiện và đi dây. |
-| [`src/domain/document/`](../../../src/domain/document) và [`src/domain/capture/`](../../../src/domain/capture) | Lệnh đồ thị thuần, lịch sử, phiên bản và định dạng tài liệu, cùng phần giải mã và kiểm tra bản thu. |
+| [`src/domain/document/`](../../../src/domain/document) và [`src/domain/capture/`](../../../src/domain/capture) | Phân tích chính xác tài liệu và xác thực ảnh bộ nhớ, cùng phần giải mã và kiểm tra bản thu. |
 | [`src/electrical/`](../../../src/electrical), [`src/geometry/`](../../../src/geometry) và [`src/wires/`](../../../src/wires) | Tô pô và kết nối điện, tư thế và ràng buộc cơ khí, cùng đường đi và hình thức dây. |
 | [`src/three/`](../../../src/three) | Biểu diễn cảnh, dựng hình, chọn đối tượng và quản lý vòng đời tài nguyên. [`three/package/`](../../../src/three/package) tạo vỏ linh kiện bằng mã. [`three/instruments/`](../../../src/three/instruments) quản lý mô hình tạo bằng mã của bộ cấp nguồn, oscilloscope và generator cùng hình vẽ và khung thiết bị dùng chung. |
 | [`src/application/`](../../../src/application) | Luồng nghiệp vụ dự án, bài tập, thực thi và thiết bị. Các cổng ứng dụng khai báo dịch vụ mà những luồng này cần. |
@@ -54,9 +54,9 @@ Workbench giữ khung chính hoạt động và giới hạn các editor theo da
 
 Khung Workbench điều phối chọn dự án, revision tài liệu và gọi Lab API. Bộ dựng hình nhận biểu diễn tạm thời của tài liệu native. Helper native tại `127.0.0.1:18173` sở hữu thao tác lưu và giữ các kiểm tra token, origin, revision hiện có. Projection Adapter sở hữu bản chiếu CircuitGraph 1.3 để trao đổi.
 
-Tài nguyên cảnh nằm ngoài Pinia. Bộ dựng hình gộp thay đổi đồ thị, camera và thao tác vào khung hình. Cảnh ẩn, kích thước bằng không hoặc mất ngữ cảnh sẽ tạm dừng. Đổi kích thước và khôi phục ngữ cảnh sẽ vẽ lại. Khi tháo cảnh, ứng dụng giải phóng bộ quan sát, điều khiển, khung hình và tài nguyên GPU. Bộ cung cấp tài nguyên kiểm tra phiên bản của mô hình xem trước và dùng mô hình tạo bằng mã khi nhập thất bại. [Hướng dẫn mô hình thiết bị](../guides/instrument-models.md)
+Tài nguyên cảnh nằm ngoài Pinia. Bộ dựng hình gộp thay đổi của bản lắp ráp, camera và thao tác vào khung hình. Cảnh ẩn, kích thước bằng không hoặc mất ngữ cảnh sẽ tạm dừng. Đổi kích thước và khôi phục ngữ cảnh sẽ vẽ lại. Khi tháo cảnh, ứng dụng giải phóng bộ quan sát, điều khiển, khung hình và tài nguyên GPU. Bộ cung cấp tài nguyên kiểm tra phiên bản của mô hình xem trước và dùng mô hình tạo bằng mã khi nhập thất bại. [Hướng dẫn mô hình thiết bị](../guides/instrument-models.md)
 
-Mã nguồn hiện tại bỏ qua cấu hình camera định sẵn nếu góc nhìn tương đương. Khi lần vẽ trước mất ít nhất bằng thời lượng chuyển cảnh, bộ dựng hình áp dụng trực tiếp tư thế cuối. Hai quy tắc giảm lượt vẽ dư thừa và giữ lệnh đồ thị cùng kết nối điện độc lập với trạng thái hiển thị. [Bộ quản lý cảnh](../../../src/three/scene/SceneManager.ts)
+Mã nguồn hiện tại bỏ qua cấu hình camera định sẵn nếu góc nhìn tương đương. Khi lần vẽ trước mất ít nhất bằng thời lượng chuyển cảnh, bộ dựng hình áp dụng trực tiếp tư thế cuối. Hai quy tắc giảm lượt vẽ dư thừa. Trạng thái hiển thị độc lập với giao dịch chỉnh sửa native và kết nối điện. [Bộ quản lý cảnh](../../../src/three/scene/SceneManager.ts)
 
 Xem [hướng dẫn bàn làm việc](../guides/workbench.md) về cách chỉnh sửa và [kiểm chứng](../contributing/verification.md) về hai phạm vi kiểm thử trình duyệt.
 
@@ -111,19 +111,19 @@ trình duyệt hỗ trợ. Ribbon nhóm các lệnh trong File, View, Component,
 Library, Window và Help. Activity Bar mở điều hướng dự án, chỉnh sửa mạch,
 thư viện, kết quả và điều khiển Lab.
 
-Project Explorer hiển thị linh kiện trong đồ thị, các chế độ xem và bản nháp
-trong phiên. PropertyManager sửa đối tượng đang chọn qua lệnh đồ thị hiện có.
+Project Explorer liệt kê tài liệu của dự án native đang mở. PropertyManager
+hiển thị ngữ cảnh sơ đồ native, kết quả xác thực và đích thực thi.
 Mỗi panel nhớ trạng thái ghim và chiều rộng trong phiên. Panel được ghim chiếm
 một phần bố cục. Panel bỏ ghim phủ lên vùng làm việc và đóng khi nhấp bên
 ngoài hoặc nhấn Escape. Kéo mép trong, dùng phím mũi tên hoặc nhấp đúp để
 đặt lại chiều rộng. Focus Mode ẩn các panel, Activity Bar và Ribbon, rồi
 khôi phục cách hiển thị trước đó.
 
-Các tab trình biên tập dùng chung đồ thị và đối tượng đang chọn. 3D Simulation
-giữ canvas, camera và cảnh khi chuyển sang Schematic. Bộ dựng hình tạm dừng
-vẽ cho đến khi quay lại 3D Simulation. Schematic hiển thị các liên kết đã khai
-báo trong đồ thị, hỗ trợ chọn đối tượng, thu phóng và cuộn độc lập. Chỉnh sửa
-sơ đồ và khai triển kết nối chân vật lý hoặc breadboard nằm ngoài chế độ này.
+Các tab phản ánh tài liệu native đã tải. Vùng làm việc trống và tài liệu
+Library không có tab thiết kế được chọn. Trình biên tập 3D tạm dừng khi hiển
+thị sơ đồ và giữ canvas, camera cùng vùng chọn khi chuyển giữa hai thiết kế
+đã tải. Trình biên tập Schematic sửa ký hiệu, kết nối và chú thích qua giao
+dịch native.
 Ctrl+Q tìm lệnh File, chỉnh sửa, Ribbon và bố cục.
 
 Hộp thoại, cửa sổ nổi và popup của Workbench dùng chung token và kiểu giao diện

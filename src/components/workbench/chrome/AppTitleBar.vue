@@ -30,8 +30,8 @@ const visibleCommands = computed(() => {
     { id: 'redo', label: 'Redo', shortcut: 'Ctrl+Shift+Z', disabled: !props.nativePanel?.canRedo, activate: () => props.nativePanel?.redoEdit() },
     { id: 'fit', label: 'Fit assembly', disabled: !props.nativePanel?.viewport?.hasContent, activate: () => props.nativePanel?.viewport?.fit() },
     { id: 'explorer', label: 'Toggle Project Explorer', disabled: false, activate: () => ui.toggleExplorer() },
-    { id: '3d-view', label: 'Show 3D Assembly', disabled: !props.nativePanel?.projectName, activate: () => props.nativePanel?.showView('assembly') },
-    { id: 'schematic-view', label: 'Show Schematic', disabled: !props.nativePanel?.projectName, activate: () => props.nativePanel?.showView('schematic') },
+    { id: '3d-view', label: 'Show 3D Assembly', disabled: !props.nativePanel?.canShowAssembly, activate: () => props.nativePanel?.showView('assembly') },
+    { id: 'schematic-view', label: 'Show Schematic', disabled: !props.nativePanel?.canShowSchematic, activate: () => props.nativePanel?.showView('schematic') },
     { id: 'notifications', label: 'Show Notifications', disabled: false, activate: () => { ui.notificationsOpen = true } },
     { id: 'inspector', label: 'Open PropertyManager', disabled: false, restoreFocus: false, activate: () => ui.openWindow('inspector') },
     { id: 'focus', label: ui.focusRestore ? 'Exit Focus Mode' : 'Enter Focus Mode', disabled: false, activate: () => ui.toggleWorkspaceFocus() },
@@ -85,7 +85,7 @@ const fileItems = computed<FileMenuItem[]>(() => [
 function fileCommand(id: FileCommand) {
   executeFileCommand(fileItems.value, id, command => {
     if (command === 'new') props.nativePanel?.newProject()
-    if (command === 'open') props.nativePanel?.openFile()
+    if (command === 'open') props.nativePanel?.openProjectForm()
     if (command === 'save') props.nativePanel?.saveDocument()
     if (command === 'saveAs') props.nativePanel?.exportPackage()
     if (command === 'import') props.nativePanel?.importProjection()

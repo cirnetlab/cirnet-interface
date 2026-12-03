@@ -5,6 +5,7 @@
 ## Projects, accounts and assignments
 
 - The **New** and **Open Project** File commands open the Local Project Manager beneath the design viewport. A project with an existing design opens the matching editor. For a new project with the standard catalog selected, choose **Initialize standard workspace** to create its schematic and assembly. Collapse the manager to make more room for the design.
+- To switch from an open project, enter the token from the helper for the target project. The workbench keeps the current session if you cancel or if preparing the replacement fails. When the target is empty and the helper has the standard catalog, the workbench initializes the replacement before switching.
 - **Save native document** persists text edits against the selected revision. Save or discard a local text edit before switching views. The editor tabs follow the displayed document, and confirmed graphical edits keep their undo order. Return to the document that initiated the latest edit to undo it.
 - Export or restore a **.cirpkg** to move the native resources together. **Generate CircuitGraph 1.3** projects the committed native revisions for exchange. Use **Remote projects** to manage server records and **Virtual Digital** to prepare a saved circuit revision for simulation.
 - Account controls open above the workspace. Sign-in, sign-out and explicit guest transfer use the server session. Native recovery drafts in IndexedDB are scoped to the principal and local project. Open the matching native document to restore a draft against its saved revision.

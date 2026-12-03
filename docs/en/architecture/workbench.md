@@ -18,7 +18,7 @@ Interface groups related features within layers that already have distinct depen
 | --- | --- |
 | [`src/components/workbench/`](../../../src/components/workbench) and [`src/components/windows/`](../../../src/components/windows) | Vue workbench shell, viewport, ribbon and window presentation. Instrument windows render controls and observations. |
 | [`src/composables/`](../../../src/composables) and [`src/editor/`](../../../src/editor) | UI bindings and editor gestures for placement, selection, editing and wire routing. |
-| [`src/domain/document/`](../../../src/domain/document) and [`src/domain/capture/`](../../../src/domain/capture) | Pure graph commands, history, revisions and document formats, plus capture decoding and validation. |
+| [`src/domain/document/`](../../../src/domain/document) and [`src/domain/capture/`](../../../src/domain/capture) | Exact document parsing and memory-image validation, plus capture decoding and validation. |
 | [`src/electrical/`](../../../src/electrical), [`src/geometry/`](../../../src/geometry) and [`src/wires/`](../../../src/wires) | Electrical topology and connectivity, mechanical poses and constraints, and wire routing and appearance. |
 | [`src/three/`](../../../src/three) | Scene projection, rendering, picking and resource lifecycle. [`three/package/`](../../../src/three/package) owns procedural component packages. [`three/instruments/`](../../../src/three/instruments) owns the procedural supply, oscilloscope and generator visuals and shared artwork and chassis. |
 | [`src/application/`](../../../src/application) | Project, assignment, execution and instrument workflows. Application ports express the services these workflows need. |
@@ -54,9 +54,9 @@ The Workbench keeps its shell mounted, with editors scoped to the authenticated 
 
 The Workbench shell coordinates project selection, document revisions and Lab API calls. Renderers consume transient views of native documents. The native helper at `127.0.0.1:18173` owns persisted edits, with its existing token, origin and revision checks. The Projection Adapter owns the CircuitGraph 1.3 exchange projection.
 
-Scene resources stay outside Pinia. The renderer coalesces graph, camera and gesture updates into animation frames. Hidden, zero-sized and context-lost scenes pause. Resize and context restoration redraw. Unmount releases observers, controls, frames and GPU resources. The asset provider checks the preview models by revision and falls back to procedural visuals on import failure. [Instrument model guide](../guides/instrument-models.md)
+Scene resources stay outside Pinia. The renderer coalesces assembly, camera and gesture updates into animation frames. Hidden, zero-sized and context-lost scenes pause. Resize and context restoration redraw. Unmount releases observers, controls, frames and GPU resources. The asset provider checks the preview models by revision and falls back to procedural visuals on import failure. [Instrument model guide](../guides/instrument-models.md)
 
-The current source skips an equivalent camera preset. When the previous draw took at least as long as the transition, the renderer applies the final pose directly. Both choices limit redundant rendering while keeping graph commands and electrical connectivity independent of view state. [Scene manager](../../../src/three/scene/SceneManager.ts)
+The current source skips an equivalent camera preset. When the previous draw took at least as long as the transition, the renderer applies the final pose directly. These choices limit redundant rendering. View state is independent of native edit transactions and electrical connectivity. [Scene manager](../../../src/three/scene/SceneManager.ts)
 
 See the [workbench guide](../guides/workbench.md) for editor behavior and [verification](../contributing/verification.md) for the two browser test boundaries.
 
@@ -113,19 +113,19 @@ full screen where supported. The Ribbon groups existing actions under File,
 View, Component, Simulate, Library, Window and Help. The Activity Bar opens
 project navigation, circuit editing, libraries, results and lab execution.
 
-Project Explorer reflects graph components, views and session drafts.
-PropertyManager edits the current selection through existing graph commands.
+Project Explorer lists the current native project's documents. PropertyManager
+shows the native schematic context, validation and execution target.
 Each dock remembers its pin and width for the session. A pinned dock reserves
 editor space. An unpinned dock overlays the editor and closes on outside click
 or Escape. Drag the inner edge, use its arrow keys or double-click to reset
 the width. Focus Mode hides the docks, Activity Bar and Ribbon and restores
 their previous visibility.
 
-The editor tabs share the current graph and selection. 3D Simulation keeps
-its canvas, camera and scene instance while Schematic is active. The renderer
-pauses drawing until 3D Simulation returns. Schematic shows authored graph
-connections, supports selection and has independent zoom and scroll. Schematic
-editing and physical pin or breadboard net expansion are outside this view.
+The editor tabs follow the loaded native document. Empty workspaces and Library
+documents have no selected design tab. The 3D editor pauses while the schematic
+is visible and keeps its canvas, camera and selection when switching between
+the two loaded designs. The schematic editor supports symbol, connection and
+annotation edits through native transactions.
 Ctrl+Q searches File, editing, Ribbon and layout commands.
 
 Dialogs, floating windows, and workbench popups use the light chrome tokens and

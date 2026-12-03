@@ -2,7 +2,7 @@
 
 [Tiếng Việt](../../vi/guides/instrument-models.md) · [Documentation](../index.md)
 
-The two instrument palette entries are visual models. The workbench uses the procedural factories and its existing placement, selection, transforms, Undo/Redo and graph persistence. The 3D screens illustrate the front panels. Actual instrument actions are separate and depend on the station profile and driver. See the [workbench guide](workbench.md).
+The two instrument palette entries are visual models. The workbench uses the procedural factories for placement, selection and transforms. Native assembly transactions persist their poses and support Undo/Redo. The 3D screens illustrate the front panels. Actual instrument actions are separate and depend on the station profile and driver. See the [workbench guide](workbench.md).
 
 ## Coordinate and asset contracts
 

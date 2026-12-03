@@ -91,10 +91,12 @@ async function screenshot(page: Page, name: string) {
   await page.screenshot({ path: resolve(directory, name + '.png'), fullPage: true, timeout: 45_000 })
 }
 
-async function singleRow(page: Page) {
+async function singleRow(page: Page, assemblyVisible: boolean) {
   await expect(page.locator('.component-panel')).toHaveCount(1)
   await expect(footer(page).locator('.execution-buttons,.simulation-state,.mode,.verification,.connection-status,.component-count,.wire-count')).toHaveCount(0)
-  await expect(footer(page).getByRole('button', { name: 'Zoom In', exact: true })).toBeVisible()
+  const zoom = footer(page).getByRole('button', { name: 'Zoom In', exact: true })
+  if (assemblyVisible) await expect(zoom).toBeVisible()
+  else await expect(zoom).toHaveCount(0)
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
   await expect(message(page)).toHaveCSS('color', 'rgb(24, 42, 67)')
   await expect(message(page)).toHaveCSS('opacity', '1')
@@ -134,7 +136,7 @@ test('Header order, File Ribbon keyboard focus and manual Component/Simulate tab
   const projects = page.getByRole('region', { name: 'Project Manager', exact: true })
   await expect(projects).toBeVisible()
   expect(await projects.evaluate(element => element.closest('[role="dialog"]')?.contains(document.activeElement) ?? element.contains(document.activeElement))).toBe(true)
-  await singleRow(page)
+  await singleRow(page, false)
 })
 
 test('native canvas identity, camera, document, selection and undo survive tabs, File, collapse and messages', async ({ page }) => {
@@ -282,7 +284,7 @@ test('native import failure preserves the schematic and a project error exposes 
   await expect(page.getByRole('button', { name: 'Read full system message', exact: true })).toBeFocused()
   await page.getByRole('button', { name: 'Dismiss system message', exact: true }).click()
   await expect(message(page)).not.toHaveText(error)
-  await singleRow(page)
+  await singleRow(page, false)
 
   await page.getByRole('button', { name: 'Close Project Manager', exact: true }).click()
   await openAssembly(page)
@@ -313,7 +315,7 @@ for (const dpr of [1, 2]) test('responsive native Ribbon at DPR ' + dpr + ', red
       await tab(page, 'Component').click()
       await workspaceCanvas(page).scrollIntoViewIfNeeded()
       await stable(page)
-      await singleRow(page)
+      await singleRow(page, true)
       const before = await nativeShellEvidence(page), footerBefore = await footer(page).boundingBox()
       expect(before.graphics.dpr).toBe(dpr)
       await tab(page, 'File').click()
@@ -332,7 +334,7 @@ for (const dpr of [1, 2]) test('responsive native Ribbon at DPR ' + dpr + ', red
       const after = await nativeShellEvidence(page)
       expect(after).toEqual(before)
       expect(await footer(page).boundingBox()).toEqual(footerBefore)
-      await singleRow(page)
+      await singleRow(page, true)
       await screenshot(page, 'after-' + width + '-dpr' + dpr)
       layouts.push({ width, dpr, native: after, header: await page.locator('.app-titlebar').boundingBox(),
         footer: footerBefore, message: await message(page).boundingBox(),

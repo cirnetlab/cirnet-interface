@@ -47,8 +47,8 @@ const groups = computed<Group[]>(() => {
     case 'view':
       return [
         { label: 'Editor', actions: [
-          { label: 'Show 3D Simulation', icon: 'view-3d', pressed: props.nativePanel?.visibleEditor === '3d', run: () => props.nativePanel?.showView('assembly') },
-          { label: 'Show Schematic', icon: 'schematic', pressed: props.nativePanel?.visibleEditor === 'schematic', run: () => props.nativePanel?.showView('schematic') },
+          { label: 'Show 3D Simulation', icon: 'view-3d', pressed: props.nativePanel?.visibleEditor === '3d', disabled: !props.nativePanel?.canShowAssembly, run: () => props.nativePanel?.showView('assembly') },
+          { label: 'Show Schematic', icon: 'schematic', pressed: props.nativePanel?.visibleEditor === 'schematic', disabled: !props.nativePanel?.canShowSchematic, run: () => props.nativePanel?.showView('schematic') },
           { label: 'Fit 3D circuit', icon: 'reset', disabled: !props.nativePanel?.viewport?.hasContent, run: open3D },
         ] },
         { label: 'Layout', actions: [
@@ -81,7 +81,10 @@ const groups = computed<Group[]>(() => {
       return [{ label: 'Workbench help', actions: [
         { label: 'Search workbench commands', icon: 'search', shortcut: 'Ctrl+Q', run: () => document.querySelector<HTMLButtonElement>('.command-trigger')?.click() },
         { label: 'Show recent system messages', icon: 'notification', run: () => { ui.notificationsOpen = true } },
-        { label: 'Focus active editor', icon: 'select', run: () => focusWorkbenchEditor(ui.activeEditor) },
+        { label: 'Focus active editor', icon: 'select', disabled: !props.nativePanel?.visibleEditor, run: () => {
+          const editor = props.nativePanel?.visibleEditor
+          if (editor) focusWorkbenchEditor(editor)
+        } },
       ] }]
   }
 })

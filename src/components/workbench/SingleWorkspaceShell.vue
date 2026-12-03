@@ -66,7 +66,8 @@ useLabNavigation()
       <WorkbenchRibbon :file-items="titleBar?.fileItems ?? []" :native-panel="nativePanel" @file-command="titleBar?.fileCommand($event)"
         @component="nativePanel?.chooseCatalogPart($event)" />
       <div class="workbench-body">
-        <ToolRail @edit="nativePanel?.showView('assembly', true)" />
+        <ToolRail :assembly-active="nativePanel?.visibleEditor === '3d'" :assembly-available="nativePanel?.canShowAssembly"
+          @edit="nativePanel?.showView('assembly', true)" />
         <main id="workspace" class="workspace-stage" tabindex="-1" aria-label="Circuit workbench">
           <WorkspaceViewBar :native-panel="nativePanel" @native-project="nativePanel?.openFile()" />
           <section id="native-workspace" class="native-workspace" aria-labelledby="native-workspace-heading" data-workspace-text-input>
@@ -82,7 +83,7 @@ useLabNavigation()
         </main>
       </div>
     </div>
-    <SimulationStatusBar :viewport="nativePanel?.viewport" />
+    <SimulationStatusBar :editor="nativePanel?.visibleEditor" :viewport="nativePanel?.viewport" />
   </div>
 </template>
 

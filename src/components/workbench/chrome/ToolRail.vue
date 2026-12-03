@@ -5,6 +5,7 @@ import { useUiStore } from '../../../stores/workbench/ui'
 import type { WindowKind } from '../../../types/windows'
 import WorkbenchIcon from './WorkbenchIcon.vue'
 const ui = useUiStore()
+defineProps<{ assemblyActive: boolean; assemblyAvailable?: boolean }>()
 const emit = defineEmits<{ edit: [] }>()
 const root = ref<HTMLElement>()
 const drawer = ref<HTMLElement>()
@@ -29,7 +30,8 @@ const launchers: { name: string; icon: string; window: WindowKind }[] = [
     <nav class="activity-destinations" aria-label="Workspace activity">
       <button type="button" aria-label="Projects and navigation" title="Project Explorer" data-dock-trigger="explorer"
         :aria-pressed="ui.explorerOpen" aria-controls="project-explorer" @click="ui.toggleExplorer()"><WorkbenchIcon name="explorer" /></button>
-      <button type="button" aria-label="Circuit editing" title="3D circuit editing" :aria-pressed="ui.activeEditor === '3d'" @click="emit('edit')"><WorkbenchIcon name="select" /></button>
+      <button type="button" aria-label="Circuit editing" title="3D circuit editing"
+        :aria-pressed="assemblyActive" :disabled="!assemblyAvailable" @click="emit('edit')"><WorkbenchIcon name="select" /></button>
       <button type="button" aria-label="Component library" title="Component library"
         :aria-pressed="ui.activeRibbonTab === 'library' && !ui.componentToolbarCollapsed" @click="ui.selectRibbonTab('library')"><WorkbenchIcon name="library" /></button>
       <button type="button" aria-label="Lab results" title="Experiment history" @click="ui.openWindow('history')"><WorkbenchIcon name="history" /></button>

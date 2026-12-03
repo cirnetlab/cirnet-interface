@@ -5,6 +5,7 @@
 ## Dự án, tài khoản và bài tập
 
 - Lệnh **New** và **Open Project** trong File mở Local Project Manager bên dưới vùng thiết kế. Dự án có thiết kế sẽ mở editor tương ứng. Với dự án mới đã chọn danh mục chuẩn, dùng **Initialize standard workspace** để tạo sơ đồ và bản lắp ráp. Thu gọn trình quản lý để mở rộng vùng thiết kế.
+- Để đổi dự án đang mở, nhập token do helper của dự án đích cấp. Workbench giữ phiên hiện tại nếu bạn hủy hoặc nếu bước chuẩn bị dự án đích thất bại. Khi dự án đích trống và helper có danh mục chuẩn, Workbench khởi tạo dự án đích trước khi chuyển.
 - **Save native document** lưu phần văn bản đã sửa theo revision đang mở. Lưu hoặc bỏ chỉnh sửa văn bản cục bộ trước khi đổi view. Tab phản ánh tài liệu đang hiển thị và các chỉnh sửa đồ họa đã xác nhận giữ nguyên thứ tự hoàn tác. Quay về tài liệu nơi thực hiện chỉnh sửa mới nhất để hoàn tác.
 - Xuất hoặc khôi phục gói **.cirpkg** để chuyển các tài nguyên native cùng nhau. **Generate CircuitGraph 1.3** tạo bản chiếu từ các revision native đã lưu để trao đổi. Dùng **Remote projects** để quản lý bản ghi trên máy chủ và **Virtual Digital** để chuẩn bị revision mạch đã lưu cho mô phỏng.
 - Điều khiển tài khoản mở phía trên bàn làm việc. Đăng nhập, đăng xuất và chuyển dữ liệu khách dùng phiên máy chủ. Bản nháp native trong IndexedDB được tách theo danh tính và dự án cục bộ. Mở đúng tài liệu native để khôi phục bản nháp theo revision đã lưu.
