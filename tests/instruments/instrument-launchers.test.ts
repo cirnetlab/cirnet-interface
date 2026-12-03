@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { nextTick } from 'vue'
+import { nextTick, reactive } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import { useUiStore } from '../../src/stores/workbench/ui'
 import { useWorkspaceStore } from '../../src/stores/workbench/workspace'
@@ -10,6 +10,8 @@ import {useStationStore} from '../../src/stores/lab/station'
 import {stationFixture} from '../helpers/station'
 import { useInstrumentStore } from '../../src/stores/lab/instrument'
 import { windowDefinitions } from '../../src/types/windows'
+import type { WorkspaceEditor } from '../../src/config/workbenchChrome'
+import type { WorkbenchViewport } from '../../src/config/workbenchViewport'
 import { GENERATOR_LAYOUT, GENERATOR_CH1, GENERATOR_CH2, GENERATOR_SYNC } from '../../src/three/instruments/FunctionGeneratorArtwork'
 import { loadSfc, mountSfc, dispatch } from '../helpers/vueSfc'
 
@@ -18,14 +20,35 @@ test('workspace toolbar keeps editing modes separate from the ordered instrument
   const listeners = new Set<unknown>()
   Object.defineProperty(globalThis, 'window', { configurable: true, value: { matchMedia: () => ({ matches: false, addEventListener: (_: string, f: unknown) => listeners.add(f), removeEventListener: (_: string, f: unknown) => listeners.delete(f) }) } })
   const pinia = createPinia(), workspace = useWorkspaceStore(pinia), ui = useUiStore(pinia)
-  const view = mountSfc(await loadSfc('components/workbench/chrome/ToolRail.vue'), pinia)
-  const toolbar = mountSfc(await loadSfc('components/workbench/chrome/WorkspaceViewBar.vue'), pinia)
+  const panel = reactive({
+    visibleEditor: null as WorkspaceEditor | null,
+    canShowAssembly: false,
+    canShowSchematic: false,
+    locked: false,
+    editingDisabled: false,
+    viewport: undefined as WorkbenchViewport | undefined,
+  })
+  const view = mountSfc(await loadSfc('components/workbench/chrome/ToolRail.vue'), pinia,
+    { assemblyActive: false, assemblyAvailable: false })
+  const toolbar = mountSfc(await loadSfc('components/workbench/chrome/WorkspaceViewBar.vue'), pinia, { nativePanel: panel })
   try {
     assert.ok(!view.find('button', 'aria-label', 'Delete'), 'Delete button must be absent from the sidebar')
     const labels = (surface: typeof view) => surface.all().filter(node => node.tag === 'button').map(node => node.props['aria-label'])
+    const editingLabels = () => toolbar.all(toolbar.find('div', 'aria-label', 'Native editing tools'))
+      .filter(node => node.tag === 'button').map(node => node.props['aria-label'])
     const tools = ['Select', 'Wire', 'Move', 'Rotate']
     const instruments = ['Power Supply', 'Probe', 'Scope', 'Function Generator']
-    assert.deepEqual(labels(toolbar).filter(Boolean), [...tools, 'Fit assembly'])
+    assert.deepEqual(editingLabels(), [])
+    assert.equal(toolbar.find('button', 'aria-label', 'Native project').props.disabled, false)
+    panel.canShowAssembly = panel.canShowSchematic = true
+    panel.visibleEditor = 'schematic'
+    await nextTick()
+    assert.deepEqual(editingLabels(), ['Select', 'Wire'])
+    panel.visibleEditor = '3d'
+    panel.viewport = { hasContent: true, fit() {}, zoomIn() {}, zoomOut() {}, focus() {} }
+    await nextTick()
+    assert.deepEqual(editingLabels(), [...tools, 'Fit assembly'])
+    assert.equal(toolbar.find('button', 'aria-label', 'Fit assembly').props.disabled, false)
     assert.deepEqual(labels(view).slice(0, 5), ['Projects and navigation', 'Circuit editing', 'Component library', 'Lab results', 'Lab execution'])
     assert.deepEqual(labels(view).slice(5, 9), instruments)
     const launchers = instruments.map(name => view.find('button', 'aria-label', name))
@@ -70,7 +93,8 @@ test('each instrument launcher reopens its own window without touching the nativ
   const ui = useUiStore(), native = useNativeWorkbench()
   const drawing = supplyFixture(), edits: DesignEdit[] = []
   native.setSchematic('main', drawing, edit => edits.push(edit))
-  const view = mountSfc(await loadSfc('components/workbench/chrome/ToolRail.vue'), pinia)
+  const view = mountSfc(await loadSfc('components/workbench/chrome/ToolRail.vue'), pinia,
+    { assemblyActive: false, assemblyAvailable: false })
   try {
     for (const [label, kind] of [['Power Supply', 'power-supply'], ['Probe', 'monitor'], ['Scope', 'oscilloscope'], ['Function Generator', 'generator']] as const) {
       const button = view.find('button', 'aria-label', label)
