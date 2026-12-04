@@ -43,18 +43,23 @@ test('native assembly mounts, reanchors, undoes and reopens exact catalog contac
   const contents = workbench.getByLabel('Native document contents')
   const initialBoard = await contents.inputValue()
   const viewport = assembly.locator('canvas[aria-label="Assembly placement origins"]')
-  await viewport.scrollIntoViewIfNeeded()
   await page.getByRole('button', { name: 'Move', exact: true }).click()
   await assembly.getByRole('button', { name: 'Fit assembly' }).click()
-  const canvasBounds = (await viewport.boundingBox())!
-  const center = { x: canvasBounds.x + canvasBounds.width / 2, y: canvasBounds.y + canvasBounds.height / 2 }
+  // Clicking Fit scrolls its button into view and can clip the canvas.
+  await viewport.evaluate(canvas => canvas.scrollIntoView({ block: 'center', inline: 'nearest' }))
+  await sceneReady(page)
+  const boardId = JSON.parse(initialBoard).payload.assembly.instances[0].id
+  const boardDragStart = await projectContact(page, boardId, 'terminal:A:12')
+  expect(await viewport.evaluate((canvas, { x, y }) => document.elementFromPoint(x, y) === canvas, boardDragStart)).toBe(true)
   const nativeMove = page.waitForResponse(response => new URL(response.url()).port === '18173' &&
     response.request().method() === 'POST' && response.request().postDataJSON().edit?.kind === 'move_instance')
-  await page.mouse.move(center.x, center.y)
+  await page.mouse.move(boardDragStart.x, boardDragStart.y)
   await page.mouse.down()
-  await page.mouse.move(center.x + 24, center.y + 12, { steps: 4 })
+  await page.mouse.move(boardDragStart.x + 180, boardDragStart.y + 50, { steps: 8 })
   await page.mouse.up()
-  expect((await nativeMove).status()).toBe(200)
+  const move = await nativeMove
+  expect(move.status()).toBe(200)
+  expect(move.request().postDataJSON().edit.instance).toBe(boardId)
   await expect.poll(async () => {
     const movedBoard = JSON.parse(await contents.inputValue()).payload.assembly.instances[0].transform.translation_mm
     return Math.hypot(movedBoard[0], movedBoard[2])
