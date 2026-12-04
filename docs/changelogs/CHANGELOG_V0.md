@@ -9,6 +9,7 @@
 
 ### Fixed
 
+- Fix the E2E TypeScript check for the native assembly drag test by querying the canvas owner document.
 - Keep the active native session intact until a replacement project is ready. Show editor commands and navigation for the loaded view.
 - Restore native 3D and schematic rendering in the Light Workbench. Keep project management outside the design viewport and synchronize tabs with successfully loaded documents.
 - Keep mounted parts and annotations in place when deleting a breadboard in native assembly. Undo restores the original mounts and wiring.

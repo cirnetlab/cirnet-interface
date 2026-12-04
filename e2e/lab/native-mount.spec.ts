@@ -50,7 +50,7 @@ test('native assembly mounts, reanchors, undoes and reopens exact catalog contac
   await sceneReady(page)
   const boardId = JSON.parse(initialBoard).payload.assembly.instances[0].id
   const boardDragStart = await projectContact(page, boardId, 'terminal:A:12')
-  expect(await viewport.evaluate((canvas, { x, y }) => document.elementFromPoint(x, y) === canvas, boardDragStart)).toBe(true)
+  expect(await viewport.evaluate((canvas, { x, y }) => canvas.ownerDocument.elementFromPoint(x, y) === canvas, boardDragStart)).toBe(true)
   const nativeMove = page.waitForResponse(response => new URL(response.url()).port === '18173' &&
     response.request().method() === 'POST' && response.request().postDataJSON().edit?.kind === 'move_instance')
   await page.mouse.move(boardDragStart.x, boardDragStart.y)
